@@ -1,0 +1,1266 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>c89 ねたふり ゆうせんせき</title>
+<style>
+  html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#cfdde6;
+    touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;
+    -webkit-tap-highlight-color:transparent;overscroll-behavior:none}
+  canvas{display:block;width:100%;height:100%;touch-action:none;outline:none}
+  #vig{position:fixed;inset:0;pointer-events:none;opacity:0;
+    background:radial-gradient(ellipse at 50% 45%,rgba(20,24,40,0) 38%,rgba(20,24,40,.55) 100%)}
+  #again{position:fixed;right:max(18px,env(safe-area-inset-right));bottom:max(18px,env(safe-area-inset-bottom));
+    width:68px;height:68px;border-radius:50%;background:rgba(255,255,255,.88);box-shadow:0 4px 16px rgba(0,0,0,.25);
+    display:flex;align-items:center;justify-content:center;opacity:0;transform:scale(.7);
+    transition:opacity .5s,transform .5s;pointer-events:none}
+  #again.on{opacity:1;transform:scale(1)}
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="vig"></div>
+<div id="again"><svg width="38" height="38" viewBox="0 0 40 40" aria-hidden="true"><path d="M31 20a11 11 0 1 1-3.3-7.8" fill="none" stroke="#3a4a66" stroke-width="4.5" stroke-linecap="round"/><path d="M29.5 4.5v9h-9" fill="none" stroke="#3a4a66" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+/* =====================================================================
+   c89「ねたふり ゆうせんせき」
+   核：満員電車の優先席に終点まで座り切れ。敵は勝手に開いていく自分のまぶた＝良心。
+   入力：1回のドラッグ（またはタップ）の道のり u = 道のり(px) ÷ 画面の高さ(px)、
+         指を置いた瞬間のまぶたの開き E0（＝なで下ろすタイミング）、指を置いている時間
+   ===================================================================== */
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+const damp = (a, b, k, dt) => a + (b - a) * (1 - Math.exp(-k * dt));
+const dampAng = (a, b, k, dt) => { let d = b - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return a + d * (1 - Math.exp(-k * dt)); };
+const V3 = THREE.Vector3;
+
+/*SIM-BEGIN*/
+/* ---------- 物量の数値指定（判定ロジックはここだけ。描画は読むだけ） ---------- */
+const CFG = {
+  T_START: 3.0,              // 出発前の停車 3秒
+  T_ACC: 2.0, T_CRUISE: 4.0, T_BRAKE: 2.0, T_STOP: 3.5,   // 1区間 = 加速2s + 走行4s + 減速2s、途中駅の停車 3.5s
+  SEG_N: 7,                  // 7区間（出発駅 → 駅1〜6 → 終点）
+  VMAX: 12,                  // 最高速 12m/s
+  SLOT_N: 9,                 // 目の前に立てる場所 3列×3列 = 9
+  E0: 0.45,                  // まぶたの開き 初期値（0=閉 1=全開）
+  R_BASE: 0.035, R_PER: 0.022,   // まぶたが勝手に開く速さ = (0.035 + 0.022×立ち客) /秒
+  EAR_K: 0.85, PHONE_K: 0.85,    // 段階2のイヤホン・段階3のスマホで ×0.85 ずつ
+  E_CLOSE_RATE: 7.0,         // 指が触れているあいだ まぶたが閉じる速さ /秒
+  E_CLOSED: 0.35,            // E < 0.35 で「目を閉じている」→ 呼ばれた人が来る
+  E_FREEZE: 0.5,             // E ≥ 0.5 の薄目で、近づいている人はぴたりと止まる
+  E_OVER: 0.2,               // E < 0.2 でなで下ろす＝やりすぎ（姿勢コスト×2、人は呼ばない）
+  CONTACT_T: 0.6,            // E = 1 が 0.6秒続くと目が合う
+  BUMP_PER: 0.014,           // 揺れ1回 × 立ち客1人あたり まぶた +0.014×強さ
+  P_BASE: 0.020,             // なで下ろし1回の うつむき +0.020
+  P_DEEP: 0.16, U_DEEP0: 0.55, U_DEEP1: 1.0,   // 道のり u(画面の高さ比)が 0.55 を超えた分は +0.16×((u-0.55)/0.45)^2
+  OVER_K: 2.0,
+  P_HOLD: 0.015,             // 指を置いているあいだ 1秒ごとに +0.015
+  P_PHONE: 0.002,            // 段階3（スマホ首）1秒ごとに +0.002
+  LEAN_P: 0.45, P_LEAN: 0.0015,   // うつむき ≥0.45 で隣の本当に寝ているおじさんが肩にもたれ、1秒ごとに +0.0015
+  STAGE2_S: 3, STAGE3_S: 6,  // 立ち客 3人で段階2、6人で段階3
+  WALK_V: 0.9, BOARD_V: 1.1, EXIT_V: 1.3, SIT_DELAY: 1.3,
+  DT: 1 / 120,
+};
+const SEG_T = CFG.T_ACC + CFG.T_CRUISE + CFG.T_BRAKE;                       // 8s
+const LEG_T = SEG_T + CFG.T_STOP;                                           // 11.5s
+const T_TERMINAL = CFG.T_START + (CFG.SEG_N - 1) * LEG_T + SEG_T;            // 80s
+const SEG_DIST = CFG.VMAX * (CFG.T_ACC / 2 + CFG.T_CRUISE + CFG.T_BRAKE / 2); // 72m
+const SEAT = { x: -1.20, z: -1.72 };              // 自分の席（優先席3つの真ん中・腰の真下）。自分は +x を向いて座る
+const PLAYER_STAND = { x: -0.62, z: -0.82 };       // 譲ったあと立つ場所（扉側の黄色い手すりの近く）
+const FLOOR_SPOT = { x: -0.84, z: -1.56 };         // ずり落ちて座り込む場所
+// 目の前の9か所（前列 x=-0.50 / 中列 -0.07 / 後列 0.36、列ごとに26cmずらして通り道をつくる）。埋まる順
+const SLOTS = [[-0.50, -1.86], [-0.07, -1.60], [-0.50, -2.38], [-0.07, -2.12], [0.36, -1.34],
+               [0.36, -1.86], [-0.07, -2.64], [0.36, -2.38], [-0.50, -2.88]];
+const FRONT_SPOTS = [[0.62, -2.84], [1.06, -2.78]];   // 奥の連結扉の前で待つ
+const LANE_X = 0.145;
+const KINDS = ['cane', 'preg', 'crutch'];
+// 乗ってくる人 15人：[駅, 種類, 入口]  front=連結扉から / back=側扉から（カメラ後方で待つ） / auto=最初の1人
+const BOARD_PLAN = [
+  [0, 0, 'auto'], [0, 1, 'front'], [0, 2, 'back'],
+  [1, 0, 'back'], [1, 1, 'front'], [2, 2, 'front'], [2, 0, 'back'],
+  [3, 1, 'back'], [3, 2, 'front'], [4, 0, 'front'], [4, 1, 'back'],
+  [5, 2, 'back'], [5, 0, 'front'], [6, 1, 'front'], [6, 2, 'back'],
+];
+const DOOR_Z = [-0.23, 4.67, 9.57];
+const doorSide = st => (st === CFG.SEG_N ? 1 : st % 2 === 1 ? 1 : -1);   // 開く扉の側 +1=右 -1=左（自分の側）
+const backSpot = n => [((n * 0.53) % 0.6) - 0.3, 1.9 + 0.36 * n];
+const clampS = (v, a, b) => (v < a ? a : v > b ? b : v);
+
+function schedule(t) {
+  const V = CFG.VMAX;
+  if (t >= T_TERMINAL) return { phase: 'end', st: CFG.SEG_N, k: CFG.SEG_N, ts: t - T_TERMINAL, v: 0, a: 0 };
+  if (t < CFG.T_START) return { phase: 'stop', st: 0, k: 0, ts: t, v: 0, a: 0 };
+  const u = t - CFG.T_START, k = Math.floor(u / LEG_T) + 1, ts = u - (k - 1) * LEG_T;
+  if (ts < CFG.T_ACC) return { phase: 'acc', st: k - 1, k, ts, v: V * ts / CFG.T_ACC, a: V / CFG.T_ACC };
+  if (ts < CFG.T_ACC + CFG.T_CRUISE) return { phase: 'cruise', st: k - 1, k, ts, v: V, a: 0 };
+  if (ts < SEG_T) { const b = (ts - CFG.T_ACC - CFG.T_CRUISE) / CFG.T_BRAKE; return { phase: 'brake', st: k - 1, k, ts, v: V * (1 - b), a: -V / CFG.T_BRAKE }; }
+  return { phase: 'stop', st: k, k, ts: ts - SEG_T, v: 0, a: 0 };
+}
+
+// 入力の分岐式：u = 1回のドラッグの道のり ÷ 画面の高さ、E0 = 指を置いた瞬間のまぶたの開き
+function classifyDodge(u, E0) {
+  const deep = clampS((u - CFG.U_DEEP0) / (CFG.U_DEEP1 - CFG.U_DEEP0), 0, 1);
+  const over = E0 < CFG.E_OVER;
+  let dP = CFG.P_BASE + CFG.P_DEEP * deep * deep;
+  if (over) dP *= CFG.OVER_K;
+  return { dP, over, deep: deep > 0, calls: over ? 0 : 1 };
+}
+
+function makeSim() {
+  const s = {
+    t: 0, E: CFG.E0, P: 0, S: 0, stage: 1, stageMax: 1, queue: 0, dragging: false, holdT: 0, E0: 0,
+    contactT: 0, dodges: 0, overs: 0, calls: 0, lean: false, outcome: null, outT: 0, sitter: -1,
+    v: 0, a: 0, dist: 0, phase: 'stop', st: 0, k: 0, ts: 0, prevPhase: 'stop',
+    lurch: [], vul: [], log: [], lastDodge: null, pState: 'SIT',   // 自分の状態 SIT→STANDUP/SLIDE…
+    frontUsed: FRONT_SPOTS.map(() => false), backN: 0,
+  };
+  board(s, 0);
+  return s;
+}
+
+function addVul(s, kind, via, st) {
+  const w = { id: s.vul.length, kind, via, st: 'BOARD', x: 0, z: 0, path: [], slot: -1, spot: -1, yaw: 0,
+              walkPh: Math.random() * 6, frozen: false, moving: false, boardSt: st, t0: s.t };
+  const side = doorSide(st);
+  if (via === 'front') {
+    const i = s.frontUsed.indexOf(false);
+    if (i < 0) via = w.via = 'back'; else { s.frontUsed[i] = true; w.spot = i; w.x = 0; w.z = -3.7; w.path = [[0, -2.95], FRONT_SPOTS[i]]; }
+  }
+  if (via === 'back') {
+    const sp = backSpot(s.backN++); w.spot = 100 + s.backN;
+    w.x = 2.1 * side; w.z = DOOR_Z[1] + (s.backN % 2 ? 0.3 : -0.3); w.path = [[0.95 * side, w.z], sp];
+  }
+  if (via === 'auto') {
+    w.x = -2.1; w.z = DOOR_Z[0] + 0.2; w.st = 'APPROACH'; w.slot = 0; w.auto = true;
+    w.path = [[-0.95, DOOR_Z[0] + 0.1], [LANE_X - 0.25, -0.75], SLOTS[0]];
+  }
+  w.yaw = Math.atan2(w.path[0][0] - w.x, w.path[0][1] - w.z);
+  s.vul.push(w);
+}
+function board(s, st) {
+  for (const [sti, ki, via] of BOARD_PLAN) if (sti === st) addVul(s, KINDS[ki], via, st);
+  s.log.push({ t: +s.t.toFixed(2), ev: 'board', st });
+}
+
+function lurch(s, str, dir) {
+  s.lurch.push({ t: s.t, str, dir });
+  if (!s.outcome) {
+    const bump = CFG.BUMP_PER * s.S * str;
+    s.E = Math.min(1, s.E + bump);
+    s.log.push({ t: +s.t.toFixed(2), ev: 'lurch', dir, bump: +bump.toFixed(3), E: +s.E.toFixed(3) });
+  }
+}
+
+function freeSlot(s) {
+  const used = new Set(s.vul.filter(w => w.slot >= 0 && (w.st === 'APPROACH' || w.st === 'STAND')).map(w => w.slot));
+  for (let i = 0; i < CFG.SLOT_N; i++) if (!used.has(i)) return i;
+  return -1;
+}
+
+function simDragStart(s) {
+  if (s.outcome || s.dragging) return;
+  s.dragging = true; s.E0 = s.E; s.holdT = 0;
+}
+function simDragEnd(s, u) {
+  if (!s.dragging) return null;
+  s.dragging = false;
+  if (s.outcome) return null;
+  const c = classifyDodge(u, s.E0);
+  s.P += c.dP; s.E = 0; s.dodges++;
+  if (c.over) s.overs++; else { s.queue = Math.min(s.queue + 1, 20); s.calls++; }
+  s.lastDodge = { t: s.t, u, E0: s.E0, dP: c.dP, over: c.over, deep: c.deep };
+  s.log.push({ t: +s.t.toFixed(2), ev: 'dodge', u: +u.toFixed(3), E0: +s.E0.toFixed(3), dP: +c.dP.toFixed(4), over: c.over, P: +s.P.toFixed(3) });
+  return c;
+}
+
+function endGame(s, id) {
+  s.outcome = id; s.outT = 0; s.dragging = false;
+  s.log.push({ t: +s.t.toFixed(2), ev: 'END', id, E: +s.E.toFixed(3), P: +s.P.toFixed(3), S: s.S });
+  if (id === 'S_SHUTEN') {
+    for (const w of s.vul) if (w.st !== 'GONE') toExit(s, w);
+    s.pState = 'SIT_ALONE';
+  } else {
+    s.pState = id === 'S_YUZURU' ? 'STANDUP' : 'SLIDE';
+    let best = null, bd = 1e9;
+    for (const w of s.vul) if (w.st === 'STAND') { const d = Math.hypot(w.x - SEAT.x, w.z - SEAT.z) + (w.slot === 0 ? -5 : 0); if (d < bd) { bd = d; best = w; } }
+    if (best) { s.sitter = best.id; best.st = 'TOSEAT_WAIT'; }
+  }
+}
+function toExit(s, w) {
+  const dz = DOOR_Z.reduce((b, z) => (Math.abs(z - w.z) < Math.abs(b - w.z) ? z : b), DOOR_Z[0]);
+  w.st = 'EXIT'; w.slot = -1;
+  w.path = [[0.55, w.z + (dz - w.z) * 0.5], [1.0, dz + ((w.id % 3) - 1) * 0.35], [2.4, dz + ((w.id % 3) - 1) * 0.35], [2.9, dz - 6 - (w.id % 5)]];
+}
+
+function walk(w, dt, speed) {
+  if (!w.path.length) return true;
+  const [tx, tz] = w.path[0];
+  const dx = tx - w.x, dz = tz - w.z, d = Math.hypot(dx, dz), step = speed * dt;
+  w.moving = true;
+  w.yaw = Math.atan2(dx, dz);
+  if (d <= step) { w.x = tx; w.z = tz; w.path.shift(); return !w.path.length; }
+  w.x += dx / d * step; w.z += dz / d * step; w.walkPh += step * 7.5;
+  return false;
+}
+
+function simStep(s, dt) {
+  s.t += dt;
+  // ---- 電車 ----
+  if (s.outcome && s.outcome !== 'S_SHUTEN') {
+    // 失敗のあとは、電車は駅に止まらず走り続ける（終点の場面には合流しない）
+    const V = CFG.VMAX; const nv = Math.min(V, s.v + V / CFG.T_ACC * dt);
+    s.a = (nv - s.v) / dt; s.v = nv; s.phase = 'run';
+  } else {
+    const sc = schedule(s.t);
+    s.phase = sc.phase; s.st = sc.st; s.k = sc.k; s.ts = sc.ts; s.v = sc.v; s.a = sc.a;
+    if (s.prevPhase !== s.phase) {
+      if (s.prevPhase === 'stop' && s.phase === 'acc') lurch(s, 0.8, 'back');
+      if (s.prevPhase === 'brake' && (s.phase === 'stop' || s.phase === 'end')) {
+        lurch(s, 1.0, 'fwd');
+        if (s.phase === 'stop') board(s, s.st);
+      }
+    }
+    if (s.phase === 'cruise' && s.k % 2 === 0 && !s._curve?.[s.k] && s.ts >= CFG.T_ACC + 2.0) {
+      (s._curve = s._curve || {})[s.k] = true; lurch(s, 0.7, 'side');   // 区間2・4・6のカーブで立ち客が自分の側へ寄る
+    }
+  }
+  s.prevPhase = s.phase;
+  s.dist += s.v * dt;
+
+  // ---- 自分（まぶた E と 姿勢 P） ----
+  if (!s.outcome) {
+    const r = (CFG.R_BASE + CFG.R_PER * s.S) * (s.stageMax >= 2 ? CFG.EAR_K : 1) * (s.stageMax >= 3 ? CFG.PHONE_K : 1);
+    if (s.dragging) { s.E = Math.max(0, s.E - CFG.E_CLOSE_RATE * dt); s.holdT += dt; s.P += CFG.P_HOLD * dt; s.contactT = 0; }
+    else s.E = Math.min(1, s.E + r * dt);
+    if (s.stageMax >= 3) s.P += CFG.P_PHONE * dt;
+    if (s.P >= CFG.LEAN_P) { if (!s.lean) s.log.push({ t: +s.t.toFixed(2), ev: 'neighborLean', P: +s.P.toFixed(3) }); s.lean = true; }
+    if (s.lean) s.P += CFG.P_LEAN * dt;
+    if (s.E >= 1 && s.S >= 1 && !s.dragging) s.contactT += dt; else if (s.E < 1) s.contactT = 0;
+  }
+  s.outT += s.outcome ? dt : 0;
+
+  // ---- 呼ばれた人を送り出す（目を閉じている時だけ） ----
+  if (!s.outcome && s.queue > 0 && s.E < CFG.E_CLOSED) {
+    const w = s.vul.find(v => v.st === 'WAIT');
+    const slot = freeSlot(s);
+    if (w && slot >= 0) {
+      s.queue--; w.st = 'APPROACH'; w.slot = slot;
+      if (w.spot >= 0 && w.spot < FRONT_SPOTS.length) s.frontUsed[w.spot] = false;
+      const [sx, sz] = SLOTS[slot];
+      w.path = [[LANE_X, w.z > -0.5 ? -0.55 : -2.62], [LANE_X, sz], [sx, sz]];
+      s.log.push({ t: +s.t.toFixed(2), ev: 'dispatch', id: w.id, kind: w.kind, slot });
+    }
+  }
+
+  // ---- 乗客 ----
+  for (const w of s.vul) {
+    w.moving = false;
+    if (w.st === 'BOARD') { if (walk(w, dt, CFG.BOARD_V)) { w.st = 'WAIT'; w.yaw = Math.atan2(SEAT.x - w.x, SEAT.z - w.z) * 0.5; } }
+    else if (w.st === 'APPROACH') {
+      w.frozen = !w.auto && s.E >= CFG.E_FREEZE && !s.outcome;    // 薄目で見られると止まる
+      if (!w.frozen && walk(w, dt, CFG.WALK_V)) { w.st = 'STAND'; w.yaw = -Math.PI / 2; s.log.push({ t: +s.t.toFixed(2), ev: 'stand', id: w.id, slot: w.slot }); }
+    } else if (w.st === 'TOSEAT_WAIT') {
+      if (s.outT >= CFG.SIT_DELAY) { w.st = 'TOSEAT'; w.slot = -1; w.path = [[-0.62, SEAT.z - 0.42], [SEAT.x + 0.1, SEAT.z]]; }
+    } else if (w.st === 'TOSEAT') { if (walk(w, dt, 0.7)) { w.st = 'SEATED'; w.x = SEAT.x; w.z = SEAT.z; w.yaw = Math.PI / 2; } }
+    else if (w.st === 'EXIT') { if (s.outT > 0.8 + (w.id % 4) * 0.25 && walk(w, dt, CFG.EXIT_V)) w.st = 'GONE'; }
+  }
+  s.S = s.vul.filter(w => w.st === 'STAND').length;
+  if (!s.outcome) {
+    const stg = s.S >= CFG.STAGE3_S ? 3 : s.S >= CFG.STAGE2_S ? 2 : 1;
+    if (stg !== s.stage) s.log.push({ t: +s.t.toFixed(2), ev: 'stage', stage: stg, S: s.S });
+    s.stage = stg; s.stageMax = Math.max(s.stageMax, stg);
+    // ---- 到達状態（排他） ----
+    if (s.P >= 1) endGame(s, 'S_ZURIOCHI');
+    else if (s.contactT >= CFG.CONTACT_T) endGame(s, 'S_YUZURU');
+    else if (s.phase === 'end') endGame(s, 'S_SHUTEN');
+  }
+}
+
+// 検証：入力値だけを変えて、同じ「薄目(E≥0.5)になったらなで下ろす」方針で走らせる
+function runPolicy(u, opt = {}) {
+  const s = makeSim(); const dt = CFG.DT; let downT = -1;
+  const thr = opt.thr ?? 0.5, hold = opt.hold ?? 0.25, every = opt.every;
+  while (!s.outcome && s.t < 120) {
+    if (u !== null) {
+      if (downT < 0 && (every ? (s.t % every) < dt : s.E >= thr)) { simDragStart(s); downT = s.t; }
+      if (downT >= 0 && s.t - downT >= hold) { simDragEnd(s, u); downT = -1; }
+    }
+    simStep(s, dt);
+  }
+  return { id: s.outcome, t: +s.t.toFixed(2), E: +s.E.toFixed(3), P: +s.P.toFixed(3), S: s.S, dodges: s.dodges, calls: s.calls, stageMax: s.stageMax, lean: s.lean };
+}
+function verifyBranches() {
+  const cases = [
+    { input: '無操作（u なし）', u: null, want: 'S_YUZURU' },
+    { input: 'u = 0.30（画面の高さの3割をなで下ろす）', u: 0.30, want: 'S_SHUTEN' },
+    { input: 'u = 1.00（画面いっぱいをなで下ろす）', u: 1.00, want: 'S_ZURIOCHI' },
+  ];
+  return cases.map(c => { const r = runPolicy(c.u); return { ...c, got: r.id, ok: r.id === c.want, detail: r }; });
+}
+/*SIM-END*/
+
+/* =====================================================================
+   ここから描画（判定は上の SIM だけ。描画は sim の状態変数を読むだけ）
+   ===================================================================== */
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const canvas = renderer.domElement;
+
+const scene = new THREE.Scene();
+const SKY = 0xc4dcec;
+scene.background = new THREE.Color(SKY);
+scene.fog = new THREE.Fog(SKY, 45, 230);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.55;
+
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.05, 420);
+camera.position.set(0.85, 1.5, 0.15);
+
+/* ---------- 光 ---------- */
+const hemi = new THREE.HemisphereLight(0xeef4ff, 0x7a7266, 0.85);
+scene.add(hemi);
+const ceilLight = new THREE.DirectionalLight(0xfffaf0, 1.55);   // 天井灯（影を落とす）
+ceilLight.position.set(0.35, 6.0, -0.9);
+ceilLight.target.position.set(-0.35, 0, -1.45);
+ceilLight.castShadow = true;
+ceilLight.shadow.mapSize.set(2048, 2048);
+ceilLight.shadow.camera.left = -3.4; ceilLight.shadow.camera.right = 3.4;
+ceilLight.shadow.camera.top = 3.6; ceilLight.shadow.camera.bottom = -3.6;
+ceilLight.shadow.camera.near = 1; ceilLight.shadow.camera.far = 9;
+ceilLight.shadow.bias = -0.0004; ceilLight.shadow.normalBias = 0.02;
+scene.add(ceilLight, ceilLight.target);
+const sun = new THREE.DirectionalLight(0xffefd6, 1.1);          // 窓の外の日差し
+sun.position.set(22, 30, 8);
+scene.add(sun);
+
+/* ---------- 材質・形の使い回し ---------- */
+const matCache = new Map();
+function M(color, rough = 0.78, metal = 0, opt = null) {
+  const key = color + '|' + rough + '|' + metal + '|' + (opt ? JSON.stringify(opt) : '');
+  let m = matCache.get(key);
+  if (!m) { m = new THREE.MeshStandardMaterial(Object.assign({ color, roughness: rough, metalness: metal }, opt || {})); matCache.set(key, m); }
+  return m;
+}
+const geoCache = new Map();
+const G = (key, f) => { let g = geoCache.get(key); if (!g) { g = f(); geoCache.set(key, g); } return g; };
+const gBox = (w, h, d) => G(`b${w},${h},${d}`, () => new THREE.BoxGeometry(w, h, d));
+const gRBox = (w, h, d, r) => G(`rb${w},${h},${d},${r}`, () => new RoundedBoxGeometry(w, h, d, 3, r));
+const gSph = (r, a = 18, b = 12) => G(`s${r},${a},${b}`, () => new THREE.SphereGeometry(r, a, b));
+const gCap = (r, l) => G(`c${r},${l}`, () => new THREE.CapsuleGeometry(r, l, 4, 12));
+const gCyl = (a, b, h, n = 14) => G(`y${a},${b},${h},${n}`, () => new THREE.CylinderGeometry(a, b, h, n));
+const gTor = (r, t, arc = Math.PI * 2, n = 20) => G(`t${r},${t},${arc},${n}`, () => new THREE.TorusGeometry(r, t, 8, n, arc));
+function mesh(geo, mat, parent, x = 0, y = 0, z = 0, cast = true) {
+  const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = cast; m.receiveShadow = true; parent.add(m); return m;
+}
+const glassM = new THREE.MeshPhysicalMaterial({ color: 0xd4ebf4, transparent: true, opacity: 0.16, roughness: 0.04, metalness: 0, depthWrite: false, envMapIntensity: 1.2 });
+
+/* =====================================================================
+   車両（内寸：幅2.84m × 長さ17.65m × 高さ2.32m、扉3組×両側、座席 優先席3+3・一般7×6）
+   ===================================================================== */
+const CX = 1.42, CZ0 = -3.05, CZ1 = 14.6, CH = 2.32, SEAT_Y = 0.43;
+const zMid = (CZ0 + CZ1) / 2, zLen = CZ1 - CZ0;
+const car = new THREE.Group(); scene.add(car);
+const wallM = M(0xebe8e0, 0.55), metalM = M(0xc8ccd3, 0.3, 0.85), darkM = M(0x3b3e46, 0.8), doorM = M(0xd7d9dc, 0.35, 0.6);
+const prioSeatM = M(0x7d64ad, 0.92), genSeatM = M(0x2f6d8f, 0.92), yellowM = M(0xf2c21b, 0.4, 0.2);
+mesh(gBox(2 * CX, 0.04, zLen), M(0x6c7078, 0.92), car, 0, -0.02, zMid, false);
+for (const dz of DOOR_Z) mesh(gBox(2 * CX - 0.02, 0.006, 1.34), M(0x9a8f6a, 0.9), car, 0, 0.003, dz, false);
+mesh(gBox(1.1, 0.006, 0.12), yellowM, car, -0.85, 0.004, -0.93, false);
+const SPANS = [[CZ0, -0.88], [0.42, 4.02], [5.32, 8.92], [10.22, CZ1]];
+for (const s of [-1, 1]) {
+  const wx = s * (CX + 0.03);
+  mesh(gBox(0.06, 0.47, zLen), wallM, car, wx, CH - 0.235, zMid, false);
+  for (const [a, b] of SPANS) {
+    const L = b - a, c = (a + b) / 2;
+    mesh(gBox(0.06, 0.95, L), wallM, car, wx, 0.475, c, false);
+    mesh(gBox(0.01, 0.9, L), glassM, car, wx, 1.4, c, false);
+    const n = Math.max(1, Math.round(L / 1.2));
+    for (let i = 0; i <= n; i++) mesh(gBox(0.07, 0.9, 0.1), wallM, car, wx, 1.4, a + L * i / n, false);
+    mesh(gBox(0.1, 0.03, L), metalM, car, s * (CX - 0.02), 0.965, c, false);
+  }
+  for (const dz of DOOR_Z) { for (const e of [-0.68, 0.68]) mesh(gBox(0.05, 1.95, 0.05), metalM, car, s * (CX + 0.0), 0.975, dz + e, false); }
+}
+// 扉：左右に1組ずつ×3。開くと戸袋へ0.62m引き込む
+function makeDoorPanel() {
+  const g = new THREE.Group();
+  mesh(gBox(0.04, 0.95, 0.64), doorM, g, 0, 0.475, 0, false);
+  mesh(gBox(0.04, 0.12, 0.64), doorM, g, 0, 1.87, 0, false);
+  mesh(gBox(0.04, 0.82, 0.1), doorM, g, 0, 1.4, -0.27, false);
+  mesh(gBox(0.04, 0.82, 0.1), doorM, g, 0, 1.4, 0.27, false);
+  mesh(gBox(0.01, 0.82, 0.44), glassM, g, 0, 1.4, 0, false);
+  return g;
+}
+const doors = [];
+for (const s of [-1, 1]) for (const dz of DOOR_Z) {
+  const a = makeDoorPanel(), b = makeDoorPanel(); car.add(a, b);
+  a.position.set(s * (CX + 0.08), 0, dz - 0.325); b.position.set(s * (CX + 0.08), 0, dz + 0.325);
+  doors.push({ s, dz, a, b, open: 0 });
+}
+// 前の妻面（連結扉つき）と後ろの妻面
+mesh(gBox(1.0, CH, 0.06), wallM, car, -0.92, CH / 2, CZ0, false);
+mesh(gBox(1.0, CH, 0.06), wallM, car, 0.92, CH / 2, CZ0, false);
+mesh(gBox(0.84, CH - 1.92, 0.06), wallM, car, 0, (CH + 1.92) / 2, CZ0, false);
+const linkDoor = new THREE.Group(); car.add(linkDoor);
+mesh(gBox(0.8, 0.9, 0.04), doorM, linkDoor, 0, 0.45, 0, false);
+mesh(gBox(0.8, 0.14, 0.04), doorM, linkDoor, 0, 1.85, 0, false);
+mesh(gBox(0.12, 0.84, 0.04), doorM, linkDoor, -0.34, 1.35, 0, false);
+mesh(gBox(0.12, 0.84, 0.04), doorM, linkDoor, 0.34, 1.35, 0, false);
+mesh(gBox(0.56, 0.84, 0.01), glassM, linkDoor, 0, 1.35, 0, false);
+linkDoor.position.set(0, 0, CZ0 - 0.05);
+mesh(gBox(1.3, 2.1, 0.9), M(0x4a4d55, 0.9), car, 0, 1.05, CZ0 - 0.55, false);   // 幌（隣の車両へ）
+mesh(gBox(2 * CX, CH, 0.06), wallM, car, 0, CH / 2, CZ1, false);
+mesh(gBox(0.56, 0.84, 0.012), glassM, car, 0, 1.35, CZ1 - 0.04, false);
+// 天井・照明（区画ごとに点け消しできる）
+mesh(gBox(2 * CX, 0.04, zLen), M(0xf1f0ea, 0.6), car, 0, CH + 0.02, zMid, false);
+const lampMs = [];
+for (const lx of [-0.72, 0.72]) for (let z = CZ0 + 0.3; z < CZ1 - 0.4; z += 1.45) {
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff6e6, emissiveIntensity: 1.6, roughness: 0.4 });
+  const me = mesh(gBox(0.12, 0.03, 1.25), m, car, lx, CH - 0.01, z + 0.62, false);
+  lampMs.push({ m, z: z + 0.62 });
+}
+for (let z = CZ0 + 1.4; z < CZ1; z += 3.4) { const f = mesh(gCyl(0.22, 0.22, 0.05, 20), M(0xdcdcd8, 0.5, 0.3), car, 0, CH - 0.03, z, false); }
+// 中吊り（文字のない色の板）
+const AD_COL = [[0xf2a3a3, 0x3c6fb0], [0x9fd2b3, 0xf2c21b], [0xb7a6e0, 0xffffff], [0xf5d78a, 0xd9534f], [0x8fc3e8, 0x2f6d4f], [0xf0b6d5, 0x5a4aa0]];
+let adI = 0;
+for (const z of [-1.95, 1.3, 2.9, 6.3, 7.9, 11.2, 12.8]) {
+  const [c1, c2] = AD_COL[adI++ % AD_COL.length];
+  const g = new THREE.Group(); g.position.set(0, 2.0, z); car.add(g);
+  mesh(gBox(0.62, 0.36, 0.012), M(c1, 0.7), g, 0, 0, 0, false);
+  for (const sd of [-1, 1]) { const d = mesh(gCyl(0.08, 0.08, 0.004, 20), M(c2, 0.6), g, -0.14, 0.02, sd * 0.008, false); d.rotation.x = Math.PI / 2; mesh(gBox(0.2, 0.05, 0.004), M(c2, 0.6), g, 0.12, -0.08, sd * 0.008, false); }
+  mesh(gCyl(0.004, 0.004, 0.26, 6), metalM, g, -0.25, 0.3, 0, false); mesh(gCyl(0.004, 0.004, 0.26, 6), metalM, g, 0.25, 0.3, 0, false);
+}
+// 座席・袖仕切り・手すり
+const BENCHES = [{ s: -1, a: -2.47, b: -0.97, prio: true }, { s: 1, a: -2.47, b: -0.97, prio: true }];
+for (const s of [-1, 1]) for (const [a, b] of [[0.47, 3.97], [5.37, 8.87], [10.27, 13.77]]) BENCHES.push({ s, a, b, prio: false });
+for (const B of BENCHES) {
+  const L = B.b - B.a, c = (B.a + B.b) / 2, sm = B.prio ? prioSeatM : genSeatM;
+  mesh(gRBox(0.48, 0.1, L - 0.02, 0.035), sm, car, B.s * (CX - 0.24), SEAT_Y - 0.05, c, false);
+  const back = mesh(gRBox(0.09, 0.5, L - 0.02, 0.035), sm, car, B.s * (CX - 0.07), 0.73, c, false); back.rotation.z = B.s * 0.1;
+  mesh(gBox(0.34, 0.33, L), darkM, car, B.s * (CX - 0.21), 0.165, c, false);
+  for (const ze of [B.a, B.b]) {
+    if (ze < CZ0 + 0.7) continue;
+    const zz = ze + (ze === B.a ? -0.04 : 0.04);
+    mesh(gBox(0.46, 0.5, 0.03), wallM, car, B.s * (CX - 0.23), 0.7, zz, false);
+    mesh(gBox(0.46, 0.6, 0.012), glassM, car, B.s * (CX - 0.23), 1.25, zz, false);
+    mesh(gBox(0.46, 0.03, 0.04), metalM, car, B.s * (CX - 0.23), 1.56, zz, false);
+    mesh(gCyl(0.019, 0.019, CH, 10), B.prio ? yellowM : metalM, car, B.s * (CX - 0.46), CH / 2, zz, true);
+  }
+  mesh(gCyl(0.016, 0.016, L, 8), B.prio ? yellowM : metalM, car, B.s * 0.62, 1.98, c, false).rotation.x = Math.PI / 2;
+  mesh(gBox(0.34, 0.015, L - 0.1), metalM, car, B.s * (CX - 0.2), 1.76, c, false);
+}
+// つり革（三角の輪）：優先席は黄色。揺れに合わせて振れる（InstancedMesh）
+const strapPivots = [];
+for (const B of BENCHES) for (let z = B.a + 0.16; z < B.b - 0.1; z += 0.27) strapPivots.push({ x: B.s * 0.62, z, prio: B.prio, ph: Math.random() * 6 });
+const strapSets = [true, false].map(prio => {
+  const list = strapPivots.filter(p => p.prio === prio);
+  const band = new THREE.InstancedMesh(gBox(0.026, 0.2, 0.012), M(prio ? 0xe8b000 : 0xd8d8d4, 0.7), list.length);
+  const ring = new THREE.InstancedMesh(G('tri', () => new THREE.TorusGeometry(0.06, 0.011, 6, 3).rotateZ(Math.PI / 2)), M(prio ? 0xf5c400 : 0xf2f2ee, 0.45), list.length);
+  band.castShadow = ring.castShadow = true;
+  car.add(band, ring);
+  return { list, band, ring };
+});
+const _pm = new THREE.Matrix4(), _om = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler();
+function updateStraps(ax, az, t) {
+  for (const S of strapSets) S.list.forEach((p, i) => {
+    _e.set(az * 1.6 + Math.sin(t * 2.1 + p.ph) * 0.02, 0, -ax * 1.6); _q.setFromEuler(_e);
+    _pm.compose(new V3(p.x, 1.98, p.z), _q, new V3(1, 1, 1));
+    _om.makeTranslation(0, -0.1, 0); S.band.setMatrixAt(i, _om.premultiply(_pm));
+    _om.makeRotationY(Math.PI / 2); _om.setPosition(0, -0.255, 0); S.ring.setMatrixAt(i, _om.premultiply(_pm));
+  });
+  for (const S of strapSets) { S.band.instanceMatrix.needsUpdate = true; S.ring.instanceMatrix.needsUpdate = true; }
+}
+// 行先の路線表示（文字なし）：8つの灯。通過＝暗い、次の駅＝点滅、終点＝赤
+const routeLeds = [];
+{
+  const g = new THREE.Group(); g.position.set(0, 2.12, CZ0 + 0.04); car.add(g);
+  mesh(gBox(1.0, 0.16, 0.03), M(0x15171c, 0.4), g, 0, 0, 0, false);
+  mesh(gBox(0.86, 0.012, 0.01), M(0x555a66, 0.5), g, 0, 0, 0.018, false);
+  for (let i = 0; i <= CFG.SEG_N; i++) {
+    const m = new THREE.MeshStandardMaterial({ color: 0x333333, emissive: 0x000000, roughness: 0.3 });
+    mesh(gSph(i === CFG.SEG_N ? 0.03 : 0.022, 12, 8), m, g, -0.42 + 0.84 * i / CFG.SEG_N, 0, 0.022, false);
+    routeLeds.push(m);
+  }
+}
+
+/* =====================================================================
+   窓の外（建物140棟・架線柱32本・隣の線路の枕木240本・駅のホーム）
+   ===================================================================== */
+const outside = new THREE.Group(); scene.add(outside);
+mesh(new THREE.PlaneGeometry(900, 900).rotateX(-Math.PI / 2), M(0x93a68a, 1), outside, 0, -1.25, 0, false);
+const BLD_N = 140, BLD_SPAN = 320;
+const bld = new THREE.InstancedMesh(gBox(1, 1, 1), M(0xffffff, 0.85), BLD_N);
+const bldData = [];
+const BLD_COL = [0xd9d2c3, 0xbfc8d2, 0xe8e2d6, 0xa9b4bf, 0xcdb9a0, 0xf0ece4, 0x9aa7a0, 0xd6c6b8, 0xb8b0c8];
+for (let i = 0; i < BLD_N; i++) {
+  const side = i % 2 ? 1 : -1, far = Math.random();
+  const d = { x: side * (8 + far * far * 60), z0: Math.random() * BLD_SPAN, w: 4 + Math.random() * 10, dpt: 4 + Math.random() * 10, h: 3 + Math.random() * (far > 0.5 ? 34 : 14) };
+  bldData.push(d); bld.setColorAt(i, new THREE.Color(BLD_COL[i % BLD_COL.length]));
+}
+outside.add(bld);
+const MAST_N = 16, MAST_SPAN = 240;
+const masts = new THREE.InstancedMesh(gCyl(0.09, 0.11, 6.4, 8), M(0x8b8f96, 0.5, 0.6), MAST_N * 2);
+const mastArm = new THREE.InstancedMesh(gBox(1.8, 0.07, 0.07), M(0x8b8f96, 0.5, 0.6), MAST_N * 2);
+outside.add(masts, mastArm);
+const SLP_N = 120, SLP_SPAN = 84;
+const sleepers = new THREE.InstancedMesh(gBox(2.2, 0.12, 0.22), M(0x7a7068, 0.95), SLP_N * 2);
+outside.add(sleepers);
+for (const sx of [-4.3, 4.3]) for (const ex of [-0.72, 0.72]) mesh(gBox(0.07, 0.12, 900), M(0x8c8c90, 0.35, 0.8), outside, sx + ex, -1.08, 0, false);
+const _d = new THREE.Object3D();
+const wrapZ = (z, span) => ((z % span) + span) % span - span / 2;
+function updateOutside(dist) {
+  for (let i = 0; i < BLD_N; i++) {
+    const d = bldData[i];
+    _d.position.set(d.x, -1.25 + d.h / 2, wrapZ(d.z0 + dist, BLD_SPAN)); _d.scale.set(d.w, d.h, d.dpt); _d.rotation.set(0, 0, 0); _d.updateMatrix();
+    bld.setMatrixAt(i, _d.matrix);
+  }
+  bld.instanceMatrix.needsUpdate = true;
+  for (let i = 0; i < MAST_N * 2; i++) {
+    const sx = i < MAST_N ? -1 : 1, z = wrapZ((i % MAST_N) * (MAST_SPAN / MAST_N) + dist, MAST_SPAN);
+    _d.scale.set(1, 1, 1); _d.position.set(sx * 2.65, -1.25 + 3.2, z); _d.updateMatrix(); masts.setMatrixAt(i, _d.matrix);
+    _d.position.set(sx * 1.9, 4.6, z); _d.updateMatrix(); mastArm.setMatrixAt(i, _d.matrix);
+  }
+  masts.instanceMatrix.needsUpdate = mastArm.instanceMatrix.needsUpdate = true;
+  for (let i = 0; i < SLP_N * 2; i++) {
+    const sx = i < SLP_N ? -4.3 : 4.3;
+    _d.position.set(sx, -1.17, wrapZ((i % SLP_N) * (SLP_SPAN / SLP_N) + dist, SLP_SPAN)); _d.updateMatrix(); sleepers.setMatrixAt(i, _d.matrix);
+  }
+  sleepers.instanceMatrix.needsUpdate = true;
+}
+// 駅のホーム（長さ130m）：近い駅の位置に置き、扉の開く側へ鏡写し
+const platform = new THREE.Group(); outside.add(platform);
+mesh(gBox(4.6, 1.2, 130), M(0xb9b6ae, 0.9), platform, 3.85, -0.65, 0, false);
+mesh(gBox(0.32, 0.012, 130), yellowM, platform, 1.95, -0.044, 0, false);
+mesh(gBox(0.06, 0.02, 130), M(0xffffff, 0.6), platform, 1.62, -0.044, 0, false);
+for (let z = -60; z <= 60; z += 9) {
+  mesh(gCyl(0.13, 0.13, 3.2, 12), M(0x6f8fb0, 0.5, 0.4), platform, 4.4, 1.55, z, false);
+  if (Math.abs(z) % 18 === 0) { mesh(gBox(1.2, 0.08, 0.36), M(0x3f7fbf, 0.6), platform, 3.3, 0.38, z + 3, false); mesh(gBox(1.2, 0.4, 0.06), M(0x3f7fbf, 0.6), platform, 3.3, 0.55, z + 3.18, false); }
+}
+mesh(gBox(4.2, 0.12, 130), M(0xe3e5e8, 0.6, 0.3), platform, 3.9, 3.2, 0, false);
+mesh(gBox(0.3, 0.9, 2.0), M(0x2f6d8f, 0.5), platform, 4.0, 2.6, -8, false);
+
+/* =====================================================================
+   人のつくり（カプセル・球・円柱の実メッシュ。関節は Group の回転）
+   ===================================================================== */
+const SKINS = [0xf2cfb0, 0xe9b993, 0xdba67f, 0xf5d7bd, 0xcf9670];
+const HAIRS = [0x1d1a18, 0x3b2a20, 0x5a4030, 0x2b2420, 0x6b4a32];
+const SUITS = [0x2c3446, 0x3b3f47, 0x4a4f5a, 0x23293a, 0x5b5148];
+const CASUAL = [0x8fb3d9, 0xd98f8f, 0x9fcf9a, 0xe8d38a, 0xb59ad9, 0xf0f0f0, 0x6f8fa0, 0xd9a35f, 0xe07a5f, 0x5fa8a0];
+const pick = (a, i) => a[((i % a.length) + a.length) % a.length];
+
+function makeHuman(o) {
+  const H = { o, ph: 0, yaw: 0 };
+  const root = H.root = new THREE.Group(); root.scale.setScalar(o.scale || 1);
+  const sway = H.sway = new THREE.Group(); root.add(sway);
+  const hip = H.hip = new THREE.Group(); hip.position.y = 0.86; sway.add(hip);
+  const mSkin = M(o.skin, 0.7), mTop = M(o.top, o.topRough ?? 0.85), mBot = M(o.bottom, 0.85), mShoe = M(o.shoe ?? 0x2b2b2e, 0.55), mHair = M(o.hair, 0.9);
+  const castM = M(0xf6f6f2, 0.9);
+  mesh(gSph(0.15, 16, 10), mBot, hip, 0, 0.02, 0).scale.set(1.05, 0.55, 0.78);
+  const leg = sx => {
+    const th = new THREE.Group(); th.position.x = sx * 0.085; hip.add(th);
+    mesh(gCap(0.066, 0.28), mBot, th, 0, -0.2, 0);
+    const kn = new THREE.Group(); kn.position.y = -0.4; th.add(kn);
+    const isCast = o.cast && sx > 0;
+    mesh(gCap(isCast ? 0.072 : 0.052, 0.28), isCast ? castM : mBot, kn, 0, -0.19, 0);
+    mesh(gBox(0.1, 0.06, 0.22), isCast ? castM : mShoe, kn, 0, -0.42, 0.05);
+    return [th, kn];
+  };
+  [H.thL, H.knL] = leg(-1); [H.thR, H.knR] = leg(1);
+  const torso = H.torso = new THREE.Group(); hip.add(torso);
+  mesh(gCap(0.15, 0.28), mTop, torso, 0, 0.27, 0).scale.set(1, 1, 0.74);
+  if (o.belly) mesh(gSph(0.165, 18, 14), mTop, torso, 0, 0.15, 0.1).scale.set(0.95, 0.95, 0.9);
+  if (o.backpack) mesh(gRBox(0.3, 0.36, 0.14, 0.04), M(o.backpack, 0.8), torso, 0, 0.3, -0.17);
+  const head = H.head = new THREE.Group(); head.position.y = 0.56; torso.add(head);
+  mesh(gCyl(0.045, 0.05, 0.1), mSkin, head, 0, 0.03, 0);
+  const hr = o.headR || 0.105, hy = 0.08 + hr; H.hr = hr; H.hy = hy;
+  mesh(gSph(hr, 22, 16), mSkin, head, 0, hy, 0);
+  // 髪
+  const st = o.hairStyle || 'short';
+  if (st !== 'bald') { const cap = mesh(G('hair' + hr, () => new THREE.SphereGeometry(hr * 1.07, 22, 12, 0, Math.PI * 2, 0, Math.PI * 0.56)), mHair, head, 0, hy, -0.008); cap.rotation.x = -0.34; }
+  else { const ring = mesh(gTor(hr * 0.9, hr * 0.22, Math.PI * 1.2), mHair, head, 0, hy + 0.01, -0.01); ring.rotation.set(Math.PI / 2, 0, -0.95 * Math.PI); }
+  if (st === 'long') { const b = mesh(gCap(hr * 0.82, 0.14), mHair, head, 0, hy - 0.09, -hr * 0.5); b.scale.set(1.12, 1, 0.62); }
+  if (st === 'bun') mesh(gSph(hr * 0.42, 12, 10), mHair, head, 0, hy + hr * 0.72, -hr * 0.6);
+  if (o.hat) { mesh(gCyl(hr * 1.02, hr * 1.1, 0.07, 20), M(o.hat, 0.9), head, 0, hy + hr * 0.62, -0.01); mesh(gBox(hr * 1.5, 0.016, hr * 0.75), M(o.hat, 0.9), head, 0, hy + hr * 0.56, hr * 0.82); }
+  // 顔
+  if (!o.player) {
+    const eyeM = M(0x1d1d22, 0.4);
+    H.eyes = [];
+    for (const sx of [-1, 1]) {
+      if (o.sleepEyes) { const l = mesh(gTor(0.016, 0.0035, Math.PI), eyeM, head, sx * 0.037, hy + 0.018, hr * 0.95, false); l.rotation.z = Math.PI; }
+      else H.eyes.push(mesh(gSph(0.0115, 10, 8), eyeM, head, sx * 0.037, hy + 0.014, hr * 0.93, false));
+    }
+    if (o.smile) { const sm = mesh(gTor(0.022, 0.0045, Math.PI), M(0x9a4a3e, 0.6), head, 0, hy - 0.03, hr * 0.94, false); sm.rotation.z = Math.PI; H.smile = sm; }
+    else if (o.openMouth) mesh(gSph(0.017, 10, 8), M(0x6a2e28, 0.6), head, 0, hy - 0.045, hr * 0.92, false).scale.set(1, 0.8, 0.5);
+    else mesh(gBox(0.036, 0.007, 0.008), M(0x9a5a4e, 0.6), head, 0, hy - 0.04, hr * 0.96, false);
+    for (const sx of [-1, 1]) mesh(gSph(0.024, 10, 8), mSkin, head, sx * hr * 0.98, hy, 0, false).scale.set(0.5, 1, 0.8);
+  }
+  // 腕
+  const arm = sx => {
+    const sh = new THREE.Group(); sh.position.set(sx * 0.205, 0.47, 0); torso.add(sh);
+    mesh(gCap(0.046, 0.19), mTop, sh, 0, -0.14, 0);
+    const el = new THREE.Group(); el.position.y = -0.29; sh.add(el);
+    mesh(gCap(0.04, 0.17), o.shortSleeve ? mSkin : mTop, el, 0, -0.12, 0);
+    const hd = new THREE.Group(); hd.position.y = -0.27; el.add(hd);
+    mesh(gSph(0.045, 12, 10), mSkin, hd, 0, 0, 0);
+    return [sh, el, hd];
+  };
+  [H.shL, H.elL, H.hdL] = arm(-1); [H.shR, H.elR, H.hdR] = arm(1);
+  if (o.phone) { H.phone = mesh(gBox(0.07, 0.14, 0.012), M(0x1c1c22, 0.3, 0.2, { emissive: 0x6fb8ff, emissiveIntensity: 0.35 }), H.hdR, 0, -0.05, 0.04); H.phone.rotation.x = -0.4; }
+  if (o.bag) mesh(gRBox(0.28, 0.24, 0.1, 0.03), M(o.bag, 0.75), H.hdL, 0, -0.14, 0);
+  H.sp = { ax: 0, az: 0, vx: 0, vz: 0, k: o.k ?? 22, c: o.c ?? 5.5, g: o.g ?? 0.017 };
+  return H;
+}
+function resetPose(H) {
+  H.hip.position.set(0, 0.86, 0); H.hip.rotation.set(0, 0, 0); H.sway.position.set(0, 0, 0); H.sway.rotation.set(0, 0, 0);
+  for (const k of ['thL', 'thR', 'knL', 'knR', 'torso', 'head', 'shL', 'shR', 'elL', 'elR']) H[k].rotation.set(0, 0, 0);
+}
+function poseWalk(H, ph, amp = 1) {
+  const s = Math.sin(ph);
+  H.thL.rotation.x = 0.42 * s * amp; H.thR.rotation.x = -0.42 * s * amp;
+  H.knL.rotation.x = 0.6 * Math.max(0, -Math.cos(ph)) * amp; H.knR.rotation.x = 0.6 * Math.max(0, Math.cos(ph)) * amp;
+  H.shL.rotation.x = -0.3 * s * amp; H.shR.rotation.x = 0.3 * s * amp;
+  H.elL.rotation.x = H.elR.rotation.x = -0.25;
+  H.hip.position.y = 0.86 + 0.018 * Math.abs(Math.cos(ph)) * amp;
+}
+function poseSit(H) {
+  H.hip.position.set(0, 0.47, 0);
+  H.thL.rotation.x = H.thR.rotation.x = -1.5; H.knL.rotation.x = H.knR.rotation.x = 1.46;
+  H.thL.rotation.z = 0.04; H.thR.rotation.z = -0.04;
+  H.torso.rotation.x = -0.07;
+  H.shL.rotation.set(-0.42, 0, 0.12); H.shR.rotation.set(-0.42, 0, -0.12); H.elL.rotation.x = H.elR.rotation.x = -0.95;
+}
+function armStrap(H, side) { const sh = side < 0 ? H.shL : H.shR; sh.rotation.set(-2.86, 0, side * 0.1); (side < 0 ? H.elL : H.elR).rotation.x = -0.22; }
+function armPhone(H) { H.shR.rotation.set(-0.95, 0, -0.18); H.elR.rotation.x = -1.25; H.head.rotation.x = Math.max(H.head.rotation.x, 0.42); }
+// 慣性で揺れる（ばね）。世界座標の傾き(ax,az)を、向き yaw の体の前後・左右へ直す
+function springStep(sp, ix, iz, kick, dt) {
+  sp.vx += (sp.k * (sp.g * ix - sp.ax) - sp.c * sp.vx) * dt + kick.x * sp.g * 22;
+  sp.vz += (sp.k * (sp.g * iz - sp.az) - sp.c * sp.vz) * dt + kick.z * sp.g * 22;
+  sp.ax += sp.vx * dt; sp.az += sp.vz * dt;
+}
+function applyLean(target, yaw, ax, az, k = 1) {
+  const f = ax * Math.sin(yaw) + az * Math.cos(yaw), r = ax * Math.cos(yaw) - az * Math.sin(yaw);
+  target.rotation.x += f * k; target.rotation.z += -r * k;
+}
+
+/* ---------- 優先が必要な人（杖のお年寄り・妊婦・松葉杖）---------- */
+function makeVulAvatar(w) {
+  const i = w.id; let H;
+  if (w.kind === 'cane') {
+    H = makeHuman({ skin: pick(SKINS, i + 1), top: pick([0xc9a27a, 0x9c8f7b, 0x7d8fa6, 0xa77f6a, 0x8e9a7a], i), bottom: 0x5b4a3c, hair: 0xdcdcdc, hairStyle: i % 2 ? 'bald' : 'short', hat: i % 3 === 0 ? 0x6b5a48 : 0, scale: 0.9, smile: true, k: 13, c: 3.0, g: 0.03 });
+    const cane = new THREE.Group(); H.sway.add(cane); H.cane = cane;
+    mesh(gCyl(0.012, 0.014, 0.8, 8), M(0x4a3426, 0.5), cane, 0, 0.4, 0);
+    const hd = mesh(gTor(0.04, 0.012, Math.PI, 10), M(0x4a3426, 0.5), cane, 0.04, 0.8, 0); hd.rotation.y = Math.PI / 2;
+    mesh(gCyl(0.016, 0.016, 0.03, 8), M(0x222222, 0.8), cane, 0, 0.015, 0);
+  } else if (w.kind === 'preg') {
+    H = makeHuman({ skin: pick(SKINS, i + 3), top: pick([0xf3a6a0, 0xa9d6c8, 0xf2d38f, 0xc6b3e6, 0x9cc5ea], i), bottom: 0x6f7f9a, hair: pick(HAIRS, i), hairStyle: i % 2 ? 'long' : 'bun', belly: true, scale: 0.94, smile: true, k: 15, c: 3.6, g: 0.026 });
+    const bag = mesh(gRBox(0.24, 0.26, 0.09, 0.03), M(0xe9e2d0, 0.8), H.hip, -0.25, -0.02, 0.02);
+    const badge = mesh(gCyl(0.036, 0.036, 0.008, 20), M(0xff8fb1, 0.5, 0, { emissive: 0xff6f9a, emissiveIntensity: 0.15 }), bag, 0, 0.02, 0.05); badge.rotation.x = Math.PI / 2;
+    mesh(gSph(0.014, 8, 6), M(0xffffff, 0.5), badge, 0, 0.005, -0.006);
+  } else {
+    H = makeHuman({ skin: pick(SKINS, i + 2), top: pick([0x4a90c8, 0x5aa86a, 0xe07a5f, 0x7a6ac8, 0x3a3f4a], i), bottom: 0x2f3a4a, hair: pick(HAIRS, i + 2), hairStyle: 'short', cast: true, scale: 0.96, smile: true, k: 11, c: 2.6, g: 0.034 });
+    H.crutches = [-1, 1].map(sx => {
+      const c = new THREE.Group(); H.sway.add(c);
+      mesh(gCyl(0.013, 0.013, 1.16, 8), M(0xb8bcc4, 0.3, 0.8), c, 0, 0.58, 0);
+      mesh(gRBox(0.05, 0.035, 0.14, 0.012), M(0x555a60, 0.8), c, 0, 1.17, 0);
+      const gp = mesh(gCyl(0.016, 0.016, 0.1, 8), M(0x555a60, 0.8), c, 0, 0.78, 0.02); gp.rotation.x = Math.PI / 2;
+      mesh(gSph(0.018, 8, 6), M(0x333333, 0.8), c, 0, 0.01, 0);
+      c.userData.sx = sx; return c;
+    });
+  }
+  H.kind = w.kind; H.yaw = w.yaw; H.ripple = 0; H.lastSt = '';
+  H.root.position.set(w.x, 0, w.z); H.root.rotation.y = w.yaw;
+  dyn.add(H.root);
+  return H;
+}
+function poseVulProps(H, mode, t) {
+  // mode: 'stand' | 'walk' | 'sit'
+  if (H.kind === 'cane') {
+    if (mode === 'sit') { H.cane.position.set(0, 0, 0.5); H.cane.rotation.set(0.12, 0, 0); H.shL.rotation.set(-0.85, 0, 0.3); H.shR.rotation.set(-0.85, 0, -0.3); H.elL.rotation.x = H.elR.rotation.x = -0.45; }
+    else {
+      H.torso.rotation.x += 0.3; H.head.rotation.x -= 0.26;
+      H.shR.rotation.set(-0.62, 0, -0.05); H.elR.rotation.x = -0.35;
+      H.cane.position.set(0.21, 0, 0.42 + (mode === 'walk' ? 0.08 * Math.sin(H.ph) : 0)); H.cane.rotation.set(-0.05, 0, 0);
+      if (mode === 'stand') armStrap(H, -1);
+    }
+  } else if (H.kind === 'preg') {
+    H.shR.rotation.set(-0.42, 0, -0.32); H.elR.rotation.x = -1.35;
+    if (mode === 'stand') armStrap(H, -1);
+    if (mode === 'sit') { H.shL.rotation.set(-0.42, 0, 0.32); H.elL.rotation.x = -1.3; }
+    H.torso.rotation.x -= 0.06;
+  } else {
+    // 松葉杖：右足はギプスで後ろに曲げたまま
+    if (mode === 'sit') {
+      H.knR.rotation.x = 0.5; H.thR.rotation.x = -1.5;
+      H.crutches.forEach((c, k) => { c.position.set(c.userData.sx * 0.12, 0, 0.55); c.rotation.set(0.05, 0, c.userData.sx * -0.05); });
+      H.shL.rotation.set(-0.7, 0, 0.2); H.shR.rotation.set(-0.7, 0, -0.2); H.elL.rotation.x = H.elR.rotation.x = -0.5;
+    } else {
+      const hop = mode === 'walk' ? Math.sin(H.ph * 0.5) : 0;
+      H.thR.rotation.x = -0.3; H.knR.rotation.x = 1.15;
+      H.thL.rotation.x = mode === 'walk' ? 0.25 * hop : 0; H.knL.rotation.x = 0;
+      H.crutches.forEach(c => { const sx = c.userData.sx; c.position.set(sx * 0.29, 0, 0.12); c.rotation.set(-0.08 - 0.3 * hop, 0, -sx * 0.06); });
+      H.shL.rotation.set(-0.25 - 0.3 * hop, 0, 0.16); H.shR.rotation.set(-0.25 - 0.3 * hop, 0, -0.16); H.elL.rotation.x = H.elR.rotation.x = -0.45;
+      if (mode === 'walk') H.hip.position.y = 0.86 + 0.04 * Math.abs(hop);
+    }
+  }
+}
+
+/* ---------- 自分（大きめの頭・まぶた・イヤホン・スマホ） ---------- */
+function makePlayer() {
+  const H = makeHuman({ player: true, skin: 0xf1caa6, top: 0x2b3d63, bottom: 0x3b4f7a, shoe: 0xf0f0f0, hair: 0x1a1716, hairStyle: 'short', headR: 0.158, k: 18, c: 5, g: 0.02 });
+  const head = H.head, hr = H.hr, hy = H.hy;
+  const ey = hy + 0.014, ez = hr * 0.84, ex = 0.064;
+  H.eyesP = [];
+  const lidGeo = G('lid', () => new THREE.SphereGeometry(0.0455, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2));
+  for (const sx of [-1, 1]) {
+    const eg = new THREE.Group(); eg.position.set(sx * ex, ey, ez); head.add(eg);
+    mesh(gSph(0.042, 18, 14), M(0xffffff, 0.3), eg, 0, 0, 0, false);
+    const pup = mesh(gSph(0.02, 12, 10), M(0x17171e, 0.25), eg, 0, 0, 0.03, false);
+    mesh(gSph(0.005, 6, 4), M(0xffffff, 0.2, 0, { emissive: 0xffffff, emissiveIntensity: 0.6 }), pup, 0.006, 0.007, 0.016, false);
+    const lidG = new THREE.Group(); eg.add(lidG);
+    mesh(lidGeo, M(0xf1caa6, 0.62, 0, { side: THREE.DoubleSide }), lidG, 0, 0, 0, false);
+    const lash = mesh(gTor(0.03, 0.0055, Math.PI), M(0x1d1a18, 0.5), eg, 0, 0.008, 0.0468, false); lash.rotation.z = Math.PI;
+    const brow = mesh(gBox(0.06, 0.014, 0.016), M(0x1a1716, 0.8), head, sx * ex, ey + 0.066, ez + 0.03, false);
+    H.eyesP.push({ eg, pup, lidG, lash, brow, sx });
+  }
+  H.mouthLine = mesh(gBox(0.05, 0.01, 0.012), M(0x8a4a3e, 0.6), head, 0, hy - 0.072, hr * 0.94, false);
+  H.mouthO = mesh(gSph(0.02, 12, 8), M(0x6a2e28, 0.6), head, 0, hy - 0.074, hr * 0.92, false); H.mouthO.scale.set(1, 0.8, 0.5);
+  H.smileP = mesh(gTor(0.03, 0.006, Math.PI), M(0x8a4a3e, 0.6), head, 0, hy - 0.06, hr * 0.94, false); H.smileP.rotation.z = Math.PI;
+  for (const sx of [-1, 1]) mesh(gSph(0.028, 10, 8), M(0xf1caa6, 0.7), head, sx * hr * 0.98, hy, 0, false).scale.set(0.5, 1, 0.8);
+  mesh(gTor(0.1, 0.045, Math.PI * 2, 16), M(0x2b3d63, 0.85), H.torso, 0, 0.54, -0.05).rotation.x = Math.PI / 2 + 0.25;   // フード
+  // 汗
+  H.sweat = new THREE.Group(); head.add(H.sweat);
+  const dm = M(0x9fd4ff, 0.1, 0, { transparent: true, opacity: 0.85, emissive: 0x4fa8ff, emissiveIntensity: 0.25 });
+  mesh(gSph(0.016, 12, 8), dm, H.sweat, 0, 0, 0, false);
+  mesh(gCyl(0, 0.016, 0.03, 10), dm, H.sweat, 0, 0.022, 0, false);
+  // イヤホン（段階2）
+  H.buds = new THREE.Group(); head.add(H.buds);
+  for (const sx of [-1, 1]) {
+    mesh(gSph(0.017, 10, 8), M(0xfafafa, 0.25), H.buds, sx * (hr * 0.98 + 0.008), hy - 0.005, 0.012, false);
+    const cord = mesh(gCyl(0.0028, 0.0028, 0.26, 4), M(0xf2f2f2, 0.4), H.buds, sx * (hr * 0.8), hy - 0.15, 0.02, false); cord.rotation.z = sx * 0.28;
+  }
+  // スマホ（段階3）
+  H.phoneP = new THREE.Group(); H.hdR.add(H.phoneP);
+  mesh(gRBox(0.078, 0.15, 0.012, 0.008), M(0x22242a, 0.3, 0.4), H.phoneP, 0, 0, 0, false);
+  H.screenM = new THREE.MeshStandardMaterial({ color: 0x0b0f18, emissive: 0x7cc4ff, emissiveIntensity: 1.2, roughness: 0.2 });
+  mesh(gBox(0.066, 0.13, 0.002), H.screenM, H.phoneP, 0, 0, 0.007, false);
+  H.phoneP.position.set(0.0, -0.06, 0.05);
+  H.pv = { P: 0, E: CFG.E0, bow: 0, bowV: 0, peek: 0, sitK: 0, standK: 0 };
+  return H;
+}
+
+/* =====================================================================
+   動く人たち（毎回作り直す）：自分・隣の2人・向かいの3人・一般の乗客 座42+立24
+   ===================================================================== */
+const dyn = new THREE.Group(); scene.add(dyn);
+let player, crowd, vav, sim, lurchSeen, logSeen, ripples, endShown;
+function spawnWorld() {
+  while (dyn.children.length) dyn.remove(dyn.children[0]);
+  crowd = []; vav = [];
+  player = makePlayer(); dyn.add(player.root);
+  player.root.position.set(SEAT.x, 0, SEAT.z); player.root.rotation.y = Math.PI / 2;
+  let n = 0;
+  const addSeated = (x, z, yaw, o, tag) => {
+    const H = makeHuman(Object.assign({ skin: pick(SKINS, n), top: pick(n % 3 ? CASUAL : SUITS, n * 7), bottom: pick([0x2a2f3a, 0x3d4452, 0x5a5048, 0x22252c], n), hair: pick(HAIRS, n), hairStyle: pick(['short', 'long', 'short', 'bun'], n), scale: 0.92 + (n % 5) * 0.02 }, o || {}));
+    H.root.position.set(x, 0, z); H.root.rotation.y = yaw; dyn.add(H.root);
+    crowd.push({ H, x, z, yaw, mode: 'SEAT', tag, path: [], delay: 0.4 + (n % 7) * 0.35, idle: n % 4, ph: n }); n++;
+  };
+  const addStand = (x, z, yaw, o) => {
+    const H = makeHuman(Object.assign({ skin: pick(SKINS, n), top: pick(n % 2 ? SUITS : CASUAL, n * 5), bottom: pick([0x2a2f3a, 0x3d4452, 0x22252c], n), hair: pick(HAIRS, n), hairStyle: pick(['short', 'short', 'long', 'bun'], n), scale: 0.95 + (n % 4) * 0.025, phone: n % 3 !== 0, backpack: n % 5 === 0 ? 0x3a5a7a : 0 }, o || {}));
+    H.root.position.set(x, 0, z); H.root.rotation.y = yaw; dyn.add(H.root);
+    crowd.push({ H, x, z, yaw, mode: 'STAND', path: [], delay: 0.2 + (n % 9) * 0.3, idle: n % 3, strap: Math.abs(Math.abs(x) - 0.62) < 0.15 ? Math.sign(x) : 0, ph: n }); n++;
+  };
+  // 隣（本当に寝ているおじさん）と その隣（本を読む人）
+  addSeated(SEAT.x, SEAT.z - 0.5, Math.PI / 2, { top: 0x4a4f5a, bottom: 0x2a2f3a, hair: 0x4a4440, hairStyle: 'bald', sleepEyes: true, openMouth: true, scale: 1.0 }, 'oji');
+  addSeated(SEAT.x, SEAT.z - 1.0, Math.PI / 2, { top: 0xd9a35f, hairStyle: 'long', smile: false, bag: 0x8a5a4a }, 'book');
+  const bookH = crowd[crowd.length - 1].H; mesh(gBox(0.16, 0.22, 0.03), M(0x2f6d4f, 0.8), bookH.hdR, 0.07, 0, 0.06).rotation.x = -0.9;
+  // 向かいの優先席
+  for (const [k, z] of [-2.22, -1.72, -1.22].entries()) addSeated(-SEAT.x, z, -Math.PI / 2, { phone: k !== 1, sleepEyes: k === 1, top: pick(SUITS, k + 2) }, 'opp');
+  // 一般席（7人×6）
+  for (const s of [-1, 1]) for (const [a] of [[0.47], [5.37], [10.27]]) for (let i = 0; i < 7; i++) addSeated(s * 1.2, a + 0.25 + 0.5 * i, -s * Math.PI / 2, { phone: (i + n) % 3 === 0, sleepEyes: (i + n) % 4 === 1 }, 'gen');
+  // 立っている人（通路のつり革 22人＋扉の脇 2人）
+  for (let i = 0; i < 22; i++) { const s = i % 2 ? 1 : -1, z = 1.55 + i * 0.56 + (i % 3) * 0.08; if (z > 13.6) break; addStand(s * 0.62, z, -s * Math.PI / 2 + (i % 4 - 1.5) * 0.25); }
+  addStand(-1.1, -2.78, 1.2, { phone: true });
+  sim = makeSim(); lurchSeen = 0; logSeen = 0; endShown = false;
+  ripples.forEach(r => { r.m.visible = false; r.t = 9; });
+  camS.init = false; camS.orbYaw = camS.orbPitch = 0;
+  document.getElementById('again').classList.remove('on');
+  for (const L of lampMs) L.m.emissiveIntensity = 1.6;
+  hemi.intensity = 0.85;
+}
+
+/* ---------- 足もとの波紋（呼ばれた人・揺れで押された人の印） ---------- */
+ripples = [];
+for (let i = 0; i < 8; i++) {
+  const m = new THREE.Mesh(new THREE.RingGeometry(0.16, 0.2, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd36b, transparent: true, opacity: 0, depthWrite: false }));
+  m.position.y = 0.012; m.visible = false; scene.add(m); ripples.push({ m, t: 9, col: 0xffd36b });
+}
+function ripple(x, z, col) { const r = ripples.reduce((a, b) => (a.t > b.t ? a : b)); r.t = 0; r.m.position.x = x; r.m.position.z = z; r.m.material.color.setHex(col); r.m.visible = true; }
+
+/* ---------- ヒントの指（文字の代わり）：目の前を上から下へなでる ---------- */
+const hintFinger = new THREE.Group(); scene.add(hintFinger);
+{
+  const hm = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff3e0, emissiveIntensity: 0.5, transparent: true, opacity: 0.0, roughness: 0.5, depthWrite: false });
+  hintFinger.userData.m = hm;
+  mesh(gCap(0.022, 0.11), hm, hintFinger, 0, 0, 0, false);                          // 人さし指（下向き）
+  mesh(gRBox(0.12, 0.11, 0.05, 0.025), hm, hintFinger, 0.012, 0.12, 0, false);      // 手のひら
+  for (const k of [0, 1, 2]) mesh(gCap(0.019, 0.04), hm, hintFinger, 0.035 + k * 0.026, 0.06, 0.012, false); // 握った指
+  mesh(gCap(0.02, 0.05), hm, hintFinger, -0.05, 0.1, 0.01, false).rotation.z = -0.8;  // 親指
+}
+
+/* =====================================================================
+   音（WebAudio・最初の指で鳴りはじめる）
+   ===================================================================== */
+let AC = null, master = null, rumbleG = null, noiseBuf = null, clackT = 0;
+function audioInit() {
+  if (AC) { if (AC.state === 'suspended') AC.resume(); return; }
+  try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; }
+  master = AC.createGain(); master.gain.value = 0.55; master.connect(AC.destination);
+  noiseBuf = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate);
+  const d = noiseBuf.getChannelData(0); let last = 0;
+  for (let i = 0; i < d.length; i++) { const w = Math.random() * 2 - 1; last = (last + 0.02 * w) / 1.02; d[i] = last * 3.5; }
+  const src = AC.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+  const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 240;
+  rumbleG = AC.createGain(); rumbleG.gain.value = 0;
+  src.connect(lp).connect(rumbleG).connect(master); src.start();
+}
+function tone(f0, dur, vol = 0.15, type = 'sine', f1 = 0, delay = 0) {
+  if (!AC) return;
+  const t = AC.currentTime + delay, o = AC.createOscillator(), g = AC.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t); if (f1) o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(master); o.start(t); o.stop(t + dur + 0.05);
+}
+function noise(dur, vol = 0.2, freq = 1500, q = 1.2, delay = 0) {
+  if (!AC) return;
+  const t = AC.currentTime + delay, s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain();
+  s.buffer = noiseBuf; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(f).connect(g).connect(master); s.start(t, Math.random()); s.stop(t + dur + 0.05);
+}
+
+/* =====================================================================
+   入力：タップとドラッグだけ
+   遊びの最中：どこをどうなでても sim のまぶたが閉じる（simDragStart/simDragEnd）。カメラは指に寄って沈む
+   終わったあと：ドラッグでカメラが車内を回る／タップでもう一度
+   ===================================================================== */
+let ptr = null;
+const camS = { tgt: new V3(), pos: new V3(), dragYaw: 0, dragPitch: 0, dragZoom: 0, orbYaw: 0, orbPitch: 0, shake: 0, init: false };
+canvas.addEventListener('pointerdown', e => {
+  if (ptr) return;
+  audioInit();
+  ptr = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, t0: performance.now(), path: 0 };
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+  if (!sim.outcome) { simDragStart(sim); noise(0.25, 0.05, 900, 0.8); }
+});
+canvas.addEventListener('pointermove', e => {
+  if (!ptr || e.pointerId !== ptr.id) return;
+  const dx = e.clientX - ptr.x, dy = e.clientY - ptr.y;
+  ptr.path += Math.hypot(dx, dy); ptr.x = e.clientX; ptr.y = e.clientY;
+  if (!sim.outcome) {
+    camS.dragYaw = clamp(camS.dragYaw - dx * 0.0022, -0.32, 0.32);
+    camS.dragPitch = clamp(camS.dragPitch + dy * 0.0012, -0.12, 0.3);
+    camS.dragZoom = clamp(ptr.path / window.innerHeight, 0, 1);
+  } else if (sim.outT > 1.0) {
+    camS.orbYaw = clamp(camS.orbYaw - dx * 0.006, -2.6, 2.6);
+    camS.orbPitch = clamp(camS.orbPitch + dy * 0.004, -0.25, 0.85);
+  }
+});
+function endPtr(e) {
+  if (!ptr || e.pointerId !== ptr.id) return;
+  const u = ptr.path / window.innerHeight, dt = performance.now() - ptr.t0;
+  if (!sim.outcome || sim.dragging) {
+    const c = simDragEnd(sim, u);
+    if (c) {
+      player.pv.bowV += c.deep ? 9 : c.over ? 5 : 2.5;
+      if (c.over) tone(180, 0.18, 0.12, 'triangle', 120); else tone(520, 0.16, 0.06, 'sine', 300);
+    }
+  } else if (ptr.path < 12 && dt < 450 && sim.outT > 3.0) { spawnWorld(); }
+  ptr = null;
+}
+canvas.addEventListener('pointerup', endPtr);
+canvas.addEventListener('pointercancel', endPtr);
+window.addEventListener('resize', () => { renderer.setSize(window.innerWidth, window.innerHeight); camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); });
+
+/* =====================================================================
+   毎フレームの描画更新
+   ===================================================================== */
+let T = 0, skipDraw = false;
+const kick = { x: 0, z: 0 };
+const _v = new V3(), _w = new V3();
+function doorOpenAmount(s, side) {
+  if (s.phase === 'run') return 0;
+  if (doorSide(s.st) !== side) return 0;
+  if (s.phase === 'stop') { const dur = s.st === 0 ? CFG.T_START : CFG.T_STOP; return Math.min(smooth(s.ts / 0.7), smooth((dur - 0.25 - s.ts) / 0.7)); }
+  if (s.phase === 'end') return smooth(s.ts / 0.7);
+  return 0;
+}
+function curveInertia(s) {
+  if (s.phase !== 'cruise' || s.k % 2 !== 0) return 0;
+  const x = (s.ts - CFG.T_ACC - 1.5) / 2.0;
+  return x > 0 && x < 1 ? Math.sin(Math.PI * x) : 0;
+}
+
+function present(dt) {
+  T += dt;
+  const s = sim;
+  // ---- 外と駅 ----
+  updateOutside(s.dist);
+  const kn = clamp(Math.round(s.dist / SEG_DIST), 0, CFG.SEG_N);
+  platform.position.z = -(kn * SEG_DIST - s.dist);
+  platform.scale.x = doorSide(kn);
+  platform.visible = Math.abs(platform.position.z) < 150;
+  // ---- 扉 ----
+  for (const d of doors) {
+    const o = doorOpenAmount(s, d.s);
+    d.open = d.dz === DOOR_Z[0] || d.dz === DOOR_Z[1] || d.dz === DOOR_Z[2] ? o : 0;
+    d.a.position.z = d.dz - 0.325 - 0.62 * d.open; d.b.position.z = d.dz + 0.325 + 0.62 * d.open;
+  }
+  const linkOpen = s.vul.some(w => w.st === 'BOARD' && w.via === 'front' && w.z < -2.55);
+  linkDoor.position.x = damp(linkDoor.position.x, linkOpen ? 0.78 : 0, 4, dt);
+  // ---- 揺れ（慣性） ----
+  const vk = s.v / CFG.VMAX;
+  let ix = -3.6 * curveInertia(s), iz = s.a;
+  if (s.v > 0.5) { ix += (Math.sin(T * 2.3) * 0.6 + Math.sin(T * 5.3) * 0.3) * vk; iz += Math.sin(T * 1.7) * 0.4 * vk; }
+  kick.x = kick.z = 0;
+  while (lurchSeen < s.lurch.length) {
+    const L = s.lurch[lurchSeen++];
+    if (s.t - L.t > 0.3) continue;
+    const dir = { back: [0, 1], fwd: [0, -1], side: [-1, 0] }[L.dir];
+    kick.x += dir[0] * L.str; kick.z += dir[1] * L.str; camS.shake = Math.max(camS.shake, 0.5 * L.str);
+    noise(0.22, 0.25 * L.str, 260, 0.8); noise(0.08, 0.12, 1800, 2, 0.05);
+    if (!s.outcome) for (const w of s.vul) if (w.st === 'STAND') ripple(w.x, w.z, 0x9fd4ff);
+  }
+  // ---- sim のできごと → 音・波紋 ----
+  while (logSeen < s.log.length) {
+    const ev = s.log[logSeen++];
+    if (ev.ev === 'dispatch') { const w = s.vul[ev.id]; ripple(w.x, w.z, 0xffd36b); tone(880, 0.12, 0.05, 'sine', 990); }
+    if (ev.ev === 'stand') { const w = s.vul[ev.id]; ripple(w.x, w.z, 0xffa86b); tone(392, 0.2, 0.05, 'triangle'); }
+    if (ev.ev === 'board' && ev.st > 0) { tone(659, 0.45, 0.09, 'sine', 0, 0); tone(523, 0.7, 0.09, 'sine', 0, 0.42); }
+    if (ev.ev === 'END') {
+      if (ev.id === 'S_YUZURU') { tone(300, 0.35, 0.16, 'square', 900); tone(740, 0.5, 0.08, 'sine', 0, 0.5); }
+      if (ev.id === 'S_ZURIOCHI') { tone(1100, 0.9, 0.12, 'sine', 180); noise(0.4, 0.35, 140, 0.7, 0.95); }
+      if (ev.id === 'S_SHUTEN') { [523, 659, 784, 1046].forEach((f, k) => tone(f, 0.6, 0.08, 'sine', 0, 0.3 + k * 0.28)); }
+    }
+  }
+  if (AC && rumbleG) {
+    rumbleG.gain.value = 0.04 + 0.14 * vk;
+    clackT -= dt * (0.4 + 1.4 * vk);
+    if (s.v > 2 && clackT <= 0) { clackT = 1.0; noise(0.06, 0.12 * vk, 2200, 3); noise(0.06, 0.1 * vk, 2000, 3, 0.13); }
+  }
+  for (const r of ripples) if (r.m.visible) { r.t += dt; const k = r.t / 1.1; r.m.scale.setScalar(1 + k * 2.2); r.m.material.opacity = 0.65 * (1 - k); if (k >= 1) r.m.visible = false; }
+
+  // ---- 優先が必要な人（sim の位置・状態をそのまま映す） ----
+  for (const w of s.vul) {
+    let H = vav[w.id];
+    if (!H) H = vav[w.id] = makeVulAvatar(w);
+    if (w.st === 'GONE') { H.root.visible = false; continue; }
+    H.root.position.set(w.x, 0, w.z);
+    H.yaw = dampAng(H.yaw, w.yaw, w.moving ? 9 : 5, dt); H.root.rotation.y = H.yaw;
+    resetPose(H);
+    springStep(H.sp, ix, iz, kick, dt);
+    const seated = w.st === 'SEATED';
+    if (w.moving) H.ph = w.walkPh;
+    if (seated) { poseSit(H); poseVulProps(H, 'sit', T); applyLean(H.torso, H.yaw, H.sp.ax, H.sp.az, 0.5); }
+    else if (w.moving || (w.st === 'APPROACH' && w.frozen)) {
+      poseWalk(H, H.ph, w.kind === 'crutch' ? 0.3 : 0.85); poseVulProps(H, 'walk', T);
+      if (w.frozen) { H.sway.rotation.z += Math.sin(T * 11) * 0.012; H.head.rotation.y = 0.25 * Math.sin(T * 0.8); }
+      applyLean(H.sway, H.yaw, H.sp.ax, H.sp.az);
+    } else {
+      poseVulProps(H, 'stand', T); applyLean(H.sway, H.yaw, H.sp.ax, H.sp.az);
+      if (w.st === 'STAND') {
+        // 目の前の人は穏やかに揺れて立つ。こちらが薄目になると先頭の人がこちらを見て微笑む
+        H.head.rotation.x += 0.16;
+        const look = (w.slot === 0 && s.E > 0.6) || s.outcome ? 1 : 0.25 + 0.2 * Math.sin(T * 0.4 + w.id);
+        const lx = (SEAT.z - w.z), lz = -(SEAT.x - w.x);
+        H.head.rotation.y = clamp(Math.atan2(lx, lz), -0.9, 0.9) * look;
+      }
+    }
+    if (w.st === 'SEATED' && s.outT > 3.2 && s.outT < 4.4) H.head.rotation.x += 0.35 * Math.sin((s.outT - 3.2) / 1.2 * Math.PI);   // ありがとうの会釈
+  }
+  // ---- 一般の乗客（終点では一斉に降りる） ----
+  const atEnd = s.outcome === 'S_SHUTEN';
+  for (const c of crowd) {
+    const H = c.H;
+    if (c.mode === 'GONE') continue;
+    if (atEnd && c.mode !== 'EXIT' && s.outT > c.delay) {
+      if (c.mode === 'SEAT') { c.x += Math.sin(c.yaw) * 0.42; c.z += Math.cos(c.yaw) * 0.42; }
+      const dz = DOOR_Z.reduce((b, z) => (Math.abs(z - c.z) < Math.abs(b - c.z) ? z : b), DOOR_Z[0]), off = ((c.ph % 3) - 1) * 0.33;
+      c.path = [[0.45, c.z + (dz - c.z) * 0.6], [1.0, dz + off], [2.4, dz + off], [2.9, dz - 5 - (c.ph % 6)]];
+      c.mode = 'EXIT';
+    }
+    resetPose(H);
+    springStep(H.sp, ix, iz, kick, dt);
+    if (c.mode === 'EXIT') {
+      const [tx, tz] = c.path[0], dx = tx - c.x, dz2 = tz - c.z, d = Math.hypot(dx, dz2), st = 1.35 * dt;
+      c.yaw = Math.atan2(dx, dz2);
+      if (d <= st) { c.x = tx; c.z = tz; c.path.shift(); if (!c.path.length) { c.mode = 'GONE'; H.root.visible = false; continue; } }
+      else { c.x += dx / d * st; c.z += dz2 / d * st; }
+      H.ph += st * 7.5; poseWalk(H, H.ph, 1);
+      if (H.phone) armPhone(H);
+      H.yaw = dampAng(H.yaw, c.yaw, 10, dt);
+    } else if (c.mode === 'SEAT') {
+      poseSit(H); H.yaw = c.yaw;
+      if (H.phone) armPhone(H);
+      if (H.o.sleepEyes) { H.head.rotation.x = 0.45 + 0.06 * Math.sin(T * 1.1 + c.ph); H.head.rotation.z = 0.12 * Math.sin(T * 0.6 + c.ph); }
+      if (c.tag === 'book') { H.shR.rotation.set(-0.8, 0, -0.35); H.elR.rotation.x = -1.2; H.head.rotation.x = 0.4; }
+      if (c.tag === 'oji') {
+        // うつむき P ≥ 0.45 → 本当に寝ているおじさんが自分の肩にもたれる（P をさらに押し下げる）
+        c.lean = damp(c.lean || 0, s.lean ? (s.outcome === 'S_ZURIOCHI' && s.outT > 1.2 ? 0.75 : 0.3) : 0, 1.5, dt);
+        H.torso.rotation.z = -c.lean; H.head.rotation.z = -c.lean * 1.2; H.head.rotation.x = 0.35 + 0.08 * Math.sin(T * 0.9);   // 自分は -z 側
+      }
+      applyLean(H.torso, H.yaw, H.sp.ax, H.sp.az, 0.5);
+    } else {
+      H.yaw = c.yaw;
+      if (c.strap) armStrap(H, -1);
+      if (H.phone) armPhone(H);
+      applyLean(H.sway, H.yaw, H.sp.ax, H.sp.az);
+    }
+    H.root.position.set(c.x, 0, c.z); H.root.rotation.y = H.yaw;
+  }
+  // ---- 自分 ----
+  updatePlayer(dt, ix, iz);
+  // ---- つり革・灯・路線表示 ----
+  updateStraps(player.sp.ax * 0.9, player.sp.az * 0.9, T);
+  for (let i = 0; i < routeLeds.length; i++) {
+    const m = routeLeds[i], cur = s.outcome && s.outcome !== 'S_SHUTEN' ? -1 : (s.phase === 'stop' || s.phase === 'end') ? s.st : s.st + 1;
+    let col = 0x2a2c30, em = 0x000000, ei = 0;
+    if (i < cur || (i === cur && s.phase !== 'stop' && s.phase !== 'end' && false)) { col = 0x3a3d44; }
+    if (i === cur) { col = i === CFG.SEG_N ? 0xff5040 : 0x58e070; em = col; ei = (s.phase === 'stop' || s.phase === 'end') ? 1.6 : (Math.sin(T * 7) > 0 ? 1.6 : 0.2); }
+    else if (i > cur && cur >= 0) { col = i === CFG.SEG_N ? 0xb02a20 : 0xe0a030; em = col; ei = 0.35; }
+    if (cur < 0) { col = 0xe0a030; em = col; ei = Math.sin(T * 5 + i) > 0 ? 0.9 : 0.1; }   // 止まらずに走り続ける
+    m.color.setHex(col); m.emissive.setHex(em); m.emissiveIntensity = ei;
+  }
+  if (atEnd && s.outT > 7) {
+    for (const L of lampMs) { const off = smooth((s.outT - 7 - (CZ1 - L.z) * 0.22) / 0.6); L.m.emissiveIntensity = L.z < -0.7 ? 1.6 : 1.6 * (1 - off) + 0.05; }
+    hemi.intensity = damp(hemi.intensity, 0.55, 0.5, dt);
+  }
+  // ---- 目を閉じている暗さ・ヒント・もう一度 ----
+  const vig = document.getElementById('vig');
+  vig.style.opacity = s.outcome ? 0 : ((1 - player.pv.E) * 0.42).toFixed(3);
+  const showHint = !s.outcome && ((s.dodges < 2 && s.E > 0.42 && s.t > 0.6) || s.E > 0.86);
+  const hm = hintFinger.userData.m;
+  hm.opacity = damp(hm.opacity, showHint ? 0.78 : 0, 5, dt);
+  hintFinger.visible = hm.opacity > 0.02;
+  if (hintFinger.visible) {
+    player.head.getWorldPosition(_v);
+    const ph = (T % 1.25) / 1.25;
+    hintFinger.position.set(_v.x + 0.27, _v.y + 0.42 - 0.34 * smooth(ph), _v.z + 0.1);
+    hintFinger.rotation.set(0, 0.9, 0);
+    hm.opacity *= ph < 0.85 ? 1 : (1 - (ph - 0.85) / 0.15);
+  }
+  if (s.outcome && s.outT > 3.0 && !endShown) { endShown = true; document.getElementById('again').classList.add('on'); }
+  updateCamera(dt);
+}
+
+function updatePlayer(dt, ix, iz) {
+  const H = player, s = sim, pv = H.pv, out = s.outcome, ot = s.outT;
+  resetPose(H);
+  springStep(H.sp, ix, iz, kick, dt);
+  pv.P = damp(pv.P, Math.min(1, s.P), 3, dt);
+  // 頭の「がくっ」（ドラッグの道のりで深く沈み、ばねで戻る）
+  const dragNow = ptr && s.dragging ? clamp(ptr.path / window.innerHeight, 0, 1.3) : 0;
+  pv.bowV += (40 * (dragNow * 0.55 - pv.bow) - 7 * pv.bowV) * dt; pv.bow += pv.bowV * dt;
+  let E = s.E;
+  const P = pv.P;
+  const stg = s.stageMax;
+  H.buds.visible = stg >= 2;
+  H.phoneP.visible = stg >= 3 && !(out === 'S_YUZURU' && ot > 0.4);
+  H.screenM.emissiveIntensity = 1.0 + 0.3 * Math.sin(T * 3);
+  let smileOn = false, sweatOn = (E > 0.7 || P > 0.78) && !out;
+  let eyeL = E, eyeR = E, pupX = 0, pupY = 0;
+  const peek = smooth((E - 0.45) / 0.4);
+  if (!out || out === 'S_SHUTEN') {
+    // 座ったまま：うつむき P で腰が前へずれ、背はもたれ、頭は深く沈む
+    poseSit(H);
+    H.hip.position.set(0, 0.47 - 0.07 * P, 0.17 * P + (P > 0.75 && !out ? 0.008 * Math.sin(T * 13) : 0));
+    H.thL.rotation.x = H.thR.rotation.x = -1.5 + 0.3 * P; H.knL.rotation.x = H.knR.rotation.x = 1.46 - 0.5 * P;
+    H.torso.rotation.x = -0.07 - 0.32 * P;
+    let bow = 0.22 + 0.95 * P + pv.bow - 0.32 * peek;
+    if (E < 0.3) bow += 0.09 * Math.pow(Math.max(0, Math.sin(T * 1.35)), 6);     // こっくり
+    H.head.rotation.x = bow; H.head.rotation.z = 0.06 * Math.sin(T * 0.7) + 0.05 * peek; H.head.rotation.y = -0.32 + 0.12 * peek;
+    if (stg >= 3) { H.shR.rotation.set(-0.95, 0, -0.3); H.elR.rotation.x = -1.5; }
+    applyLean(H.torso, Math.PI / 2, H.sp.ax, H.sp.az, 0.6);
+    pupY = 0.009 * peek; pupX = (E > 0.35 && E < 0.75 ? 0.009 * Math.sin(T * 5.5) : 0);
+    if (out === 'S_SHUTEN') {
+      // 終点：全員が降りたあと、片目だけそっと開けて見回す
+      const k1 = smooth((ot - 6.8) / 1.2);
+      eyeL = 0.62 * k1; eyeR = 0.02; E = eyeL;
+      H.head.rotation.x = lerp(bow, 0.55 + 0.6 * P, k1); H.head.rotation.y = k1 * 0.4 * Math.sin((ot - 6.8) * 0.9);
+      pupX = k1 * 0.011 * Math.sin((ot - 6.8) * 1.6); pupY = k1 * 0.006;
+      smileOn = ot > 10; sweatOn = false;
+    }
+  } else if (out === 'S_YUZURU') {
+    // 目が合う → びくっ → 立ち上がる → 黄色い手すりの横に立つ（照れ笑い）
+    eyeL = eyeR = 1; pupY = 0.01;
+    const kU = smooth((ot - 0.35) / 0.75), kW = smooth((ot - 1.1) / 0.9);
+    const jump = ot < 0.35 ? 0.05 * Math.sin(ot / 0.35 * Math.PI) : 0;
+    poseSit(H);
+    H.hip.position.y = lerp(0.47 - 0.07 * P, 0.86, kU) + jump; H.hip.position.z = lerp(0.17 * P, 0, kU);
+    H.thL.rotation.x = H.thR.rotation.x = lerp(-1.5 + 0.3 * P, 0, kU); H.knL.rotation.x = H.knR.rotation.x = lerp(1.46 - 0.5 * P, 0, kU);
+    H.torso.rotation.x = lerp(-0.07 - 0.32 * P, 0.05, kU);
+    H.head.rotation.x = lerp(0.1, -0.05, kU);
+    if (kW > 0 && kW < 1) poseWalk(H, ot * 9, 0.7);
+    const px = lerp(SEAT.x + 0.15 * kU, PLAYER_STAND.x, kW), pz = lerp(SEAT.z, PLAYER_STAND.z, kW);
+    H.root.position.set(px, 0, pz);
+    H.root.rotation.y = lerp(Math.PI / 2, 1.0, kW);   // 立ったあとは通路側（こちら）を向いて照れ笑い
+    if (kW >= 1) { armStrap(H, 1); H.shL.rotation.set(-2.3, 0, -0.75); H.elL.rotation.x = -1.7; applyLean(H.sway, H.root.rotation.y, H.sp.ax, H.sp.az); }
+    smileOn = ot > 1.4; sweatOn = true;
+  } else {
+    // ずり落ち：座面から床へずるずる。寝たふりはやめない
+    const k = Math.pow(smooth(ot / 1.05), 1.4), land = ot > 1.05 && ot < 1.35 ? Math.sin((ot - 1.05) / 0.3 * Math.PI) : 0;
+    eyeL = eyeR = 0;
+    poseSit(H);
+    H.hip.position.set(0, lerp(0.47 - 0.07 * P, 0.12, k) + 0.02 * land, lerp(0.17 * P, 0.02, k));
+    H.thL.rotation.x = H.thR.rotation.x = lerp(-1.2, -1.38, k); H.knL.rotation.x = H.knR.rotation.x = lerp(0.96, 0.35, k);
+    H.thL.rotation.z = 0.12; H.thR.rotation.z = -0.12;
+    H.torso.rotation.x = lerp(-0.39, -0.42, k) + 0.1 * land;
+    H.head.rotation.x = 1.05 + 0.08 * Math.pow(Math.max(0, Math.sin(T * 1.3)), 6); H.head.rotation.z = 0.12;
+    H.shL.rotation.set(-0.2, 0, 0.35); H.shR.rotation.set(-0.2, 0, -0.35); H.elL.rotation.x = H.elR.rotation.x = -0.3;
+    if (stg >= 3) { H.shR.rotation.set(-0.5, 0, -0.2); H.elR.rotation.x = -1.2; }
+    H.root.position.set(lerp(SEAT.x, FLOOR_SPOT.x, k), 0, lerp(SEAT.z, FLOOR_SPOT.z, k));
+    H.root.rotation.y = lerp(Math.PI / 2, 1.07, k);
+    if (land > 0.9) camS.shake = Math.max(camS.shake, 0.6);
+    applyLean(H.torso, H.root.rotation.y, H.sp.ax, H.sp.az, 0.4);
+  }
+  // 目・眉・口
+  pv.E = damp(pv.E, E, 18, dt);
+  H.eyesP.forEach((e, i) => {
+    const v = out ? (i === 0 ? eyeL : eyeR) : pv.E;
+    e.lidG.rotation.x = lerp(1.57, -0.95, clamp(v, 0, 1));
+    e.lash.visible = v < 0.12;
+    e.pup.position.set(pupX * 1.25, pupY * 1.25, 0.03 - Math.abs(pupX) * 0.3);
+    e.brow.position.y = H.hy + 0.014 + 0.062 + 0.024 * clamp(v, 0, 1);
+    e.brow.rotation.z = e.sx * (-0.35 * smooth((v - 0.55) / 0.4)) + (out === 'S_YUZURU' ? e.sx * -0.2 : 0);
+  });
+  const sleepy = (out ? eyeL : pv.E) < 0.2;
+  H.mouthO.visible = sleepy && !smileOn; H.mouthO.scale.set(1, 0.7 + 0.25 * Math.sin(T * 1.35), 0.5);
+  H.smileP.visible = smileOn; H.mouthLine.visible = !H.mouthO.visible && !smileOn;
+  H.sweat.visible = sweatOn;
+  if (sweatOn) { const k = (T * 0.8) % 1; H.sweat.position.set(H.hr * 0.75, H.hy + 0.06 - 0.09 * k, H.hr * 0.55); H.sweat.scale.setScalar(1 - 0.4 * k); }
+}
+
+/* ---------- カメラ（透視投影。ドラッグで寄る・回る、立ち客がふえると引く） ---------- */
+function updateCamera(dt) {
+  const s = sim, asp = camera.aspect, portrait = asp < 1 ? 1 - asp : 0;
+  const fov = 50 + 22 * portrait + (s.outcome ? 0 : 7 * s.S / 9);
+  if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  if (!ptr) { camS.dragYaw = damp(camS.dragYaw, 0, 2.2, dt); camS.dragPitch = damp(camS.dragPitch, 0, 2.2, dt); camS.dragZoom = damp(camS.dragZoom, 0, 2.6, dt); }
+  const S = s.S;
+  let tx, ty, tz, yaw, pitch, dist;
+  if (!s.outcome) {
+    const tension = smooth((s.E - 0.62) / 0.38);
+    tx = -0.62 + 0.03 * S - 0.22 * tension; ty = 1.12 - 0.06 * player.pv.P; tz = -2.0 + 0.14 * tension;
+    yaw = 0.6 + camS.dragYaw; pitch = 0.14 + camS.dragPitch + 0.07 * S / 9;
+    dist = 2.63 * (1 - 0.25 * camS.dragZoom) - 0.5 * tension;
+  } else if (s.outcome === 'S_SHUTEN') {
+    const k = smooth((s.outT - 6.0) / 4.5);
+    tx = lerp(-0.62, -1.02, k); ty = lerp(1.12, 1.0, k); tz = lerp(-2.0, -1.75, k);
+    yaw = lerp(0.6, 0.12, k) + camS.orbYaw; pitch = lerp(0.14, 0.064, k) + camS.orbPitch; dist = lerp(2.9, 8.6, k);
+  } else if (s.outcome === 'S_YUZURU') {
+    tx = -0.95; ty = 1.1; tz = -1.45; yaw = 0.93 + camS.orbYaw; pitch = 0.16 + camS.orbPitch; dist = 2.25;
+  } else {
+    tx = -0.9; ty = 0.62; tz = -1.62; yaw = 0.62 + camS.orbYaw; pitch = 0.32 + camS.orbPitch; dist = 2.6;
+  }
+  dist *= 1 + 0.5 * portrait;
+  _v.set(tx, ty, tz);
+  _w.set(Math.cos(pitch) * Math.sin(yaw), Math.sin(pitch), Math.cos(pitch) * Math.cos(yaw)).multiplyScalar(dist).add(_v);
+  _w.x = clamp(_w.x, -1.32, 1.32); _w.y = clamp(_w.y, 0.25, Math.abs(_w.x) > 0.35 ? 1.6 : 2.0);   // つり革・中吊りに当たらない高さ _w.z = clamp(_w.z, CZ0 + 0.12, CZ1 - 0.15);
+  if (_w.z > -0.9 && _w.z < 0.42 && Math.abs(_w.x) > 0.9) _w.x = Math.sign(_w.x) * 0.9;            // 扉まわりでは仕切りの外へ出ない
+  if (_w.z >= 0.42) _w.x = clamp(_w.x, -0.85, 0.85);
+  if (!camS.init) { camS.pos.copy(_w); camS.tgt.copy(_v); camS.init = true; }
+  const kk = ptr ? 7 : 3.2;
+  camS.pos.x = damp(camS.pos.x, _w.x, kk, dt); camS.pos.y = damp(camS.pos.y, _w.y, kk, dt); camS.pos.z = damp(camS.pos.z, _w.z, kk, dt);
+  camS.tgt.x = damp(camS.tgt.x, _v.x, kk, dt); camS.tgt.y = damp(camS.tgt.y, _v.y, kk, dt); camS.tgt.z = damp(camS.tgt.z, _v.z, kk, dt);
+  camS.shake = damp(camS.shake, 0, 4, dt);
+  const sh = camS.shake * 0.03;
+  camera.position.set(camS.pos.x + sh * Math.sin(T * 41), camS.pos.y + sh * Math.sin(T * 37), camS.pos.z + sh * Math.cos(T * 43));
+  camera.lookAt(camS.tgt);
+}
+
+/* ---------- ループ（判定は 1/120 秒刻みの固定ステップ） ---------- */
+spawnWorld();
+let acc = 0, last = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  acc += dt; let n = 0;
+  while (acc >= CFG.DT && n < 14) { simStep(sim, CFG.DT); acc -= CFG.DT; n++; }
+  if (n >= 14) acc = 0;
+  present(dt);
+  if (!skipDraw) renderer.render(scene, camera);
+}
+requestAnimationFrame(frame);
+
+/* ---------- 検証用（画面には何も出さない） ---------- */
+window.__c89 = {
+  get state() { return sim.outcome || 'PLAY'; }, get phase() { return sim.phase; }, get t() { return sim.t; },
+  get E() { return sim.E; }, get P() { return sim.P; }, get S() { return sim.S; }, get stage() { return sim.stage; }, get stageMax() { return sim.stageMax; },
+  get dodges() { return sim.dodges; }, get calls() { return sim.calls; }, get overs() { return sim.overs; }, get lean() { return sim.lean; },
+  get outT() { return sim.outT; }, get pState() { return sim.pState; }, get log() { return sim.log; }, get lastDodge() { return sim.lastDodge; },
+  get vul() { return sim.vul.map(w => ({ id: w.id, kind: w.kind, st: w.st, slot: w.slot, x: +w.x.toFixed(2), z: +w.z.toFixed(2) })); },
+  get player() { const p = player.root.position, h = player.hip.position; return { root: [p.x, p.z].map(v => +v.toFixed(2)), hipY: +h.y.toFixed(3), yaw: +player.root.rotation.y.toFixed(2) }; },
+  get crowdLeft() { return crowd.filter(c => c.mode !== 'GONE').length; },
+  get cam() { return { pos: camera.position.toArray().map(v => +v.toFixed(2)), tgt: camS.tgt.toArray().map(v => +v.toFixed(2)) }; },
+  classifyDodge, verifyBranches, runPolicy,
+  warp(sec, u = 0.3) { const end = sim.t + sec; let d = -1; while (sim.t < end && !sim.outcome) { if (u !== null) { if (d < 0 && sim.E >= 0.5) { simDragStart(sim); d = sim.t; } if (d >= 0 && sim.t - d >= 0.25) { simDragEnd(sim, u); d = -1; } } simStep(sim, CFG.DT); } },
+  noDraw(f) { skipDraw = !!f; },
+  lowRes(r) { renderer.setPixelRatio(r); renderer.setSize(window.innerWidth, window.innerHeight); },
+};
+
+/* =====================================================================
+   TRACE（具体的入力値 → 発火条件式 → 到達状態ID → 構造変化）
+   ---------------------------------------------------------------------
+   入力変数：u  = 1回のドラッグ（タップ含む）の道のり(px) ÷ 画面の高さ(px)
+             E0 = 指を置いた瞬間のまぶたの開き（＝なで下ろすタイミング）
+             指を置いている時間（holdT）
+   分岐式 classifyDodge(u, E0)：
+     dP = 0.020 + 0.16 × clamp((u − 0.55) / 0.45, 0, 1)²、E0 < 0.2 なら dP × 2（やりすぎ・人は呼ばない）
+     指を置いているあいだ E は毎秒 −7（必ず閉じる）、P は毎秒 +0.015
+   連鎖（状態伝播・2段以上）：
+     A 自分：ドラッグ → E := 0、P += dP、queue += 1
+     → B 乗客：E < 0.35 ∧ queue > 0 で WAIT の1人が APPROACH（E ≥ 0.5 の薄目のあいだは frozen で止まる）
+               → 目の前の9か所に着くと STAND、S = STAND の人数
+     → C 自分：E は毎秒 (0.035 + 0.022·S)×(段階2で0.85)×(段階3で0.85) ずつ開く
+               揺れ（発車0.8・停車1.0・カーブ0.7）のたび E += 0.014·S·強さ
+               E ≥ 1 が 0.6秒続く → S_YUZURU
+     P 系：P ≥ 0.45 → 隣のおじさん LEAN（毎秒 P += 0.0015）、段階3 は毎秒 +0.002 → P ≥ 1 → S_ZURIOCHI
+           → 席が空く → 先頭の立ち客 TOSEAT → SEATED
+   段階：1（S≤2）→ 2（S≥3・イヤホン）→ 3（S≥6・スマホ）→ 終点（t=80s）
+   到達状態（排他。判定順：P ≥ 1 → E ≥ 1 が0.6秒 → 終点到着）
+   検証：方針は3件とも同じ「E ≥ 0.5 になったら1回なで下ろす」。違うのは u だけ
+         ヘッドレス Chromium 1194×834、page.mouse の本物のポインタ操作（描画のみ停止して実時間）
+   (1) 無操作（u なし）：E 0.45→1（S=1）、E ≥ 1 ∧ 0.6秒 → S_YUZURU（t=11.59s, P=0, S=1）
+       構造：自分が立ち上がり扉側でつり革を持って照れ笑い（root −1.20,−1.72 → −0.62,−0.82、hipY 0.47→0.86）、
+             杖のお年寄りが席に座って会釈（STAND→TOSEAT→SEATED）。電車は駅に止まらず走り続ける。
+             次の操作：ドラッグ＝カメラが回る（cam 0.83,1.46,−0.12 → 0.53,1.60,−2.97）／タップ＝もう一度
+   (2) u = 0.30（250px）：dP = 0.020 × 22回、E0 = 0.50〜0.51、over なし → 段階2 14.8s(S3)・段階3 26.5s(S6)
+       t = 80 で P = 0.615 < 1 ∧ E < 1 → S_SHUTEN
+       構造：右の扉が開き、立ち客15人と一般の乗客70人が一斉に EXIT → GONE。自分だけが SIT_ALONE で座ったまま、
+             片目だけ開けて見回し、車内の灯りが奥から消える。カメラは車両の中ほどまで引く。
+             次の操作：ドラッグ＝空の車内をカメラが回る／タップ＝もう一度
+   (3) u = 1.00（834px）：dP = 0.18 × 6回 → P = 1.132 ≥ 1 → S_ZURIOCHI（t=29.62s, S=6）
+       構造：自分が座面からずり落ちて床に座り込み（root → −0.84,−1.56、hipY → 0.12）、目は閉じたまま寝たふりを続ける。
+             空いた席に先頭の杖のお年寄りが座り、隣のおじさんは空いた側へ倒れ込む。立ち客5人はそのまま揺れる。
+             次の操作：ドラッグ＝カメラが回る／タップ＝もう一度
+   ページ内の検証関数：__c89.verifyBranches() が同じ3件を同じ判定関数で走らせ ok:true を返す
+   自己監査（納品前レビュー）：1回
+   ===================================================================== */</script>
+</body>
+</html>
