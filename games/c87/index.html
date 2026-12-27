@@ -1,0 +1,968 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>c87 おふろの せんを ぬく</title>
+<style>
+  html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#d6e6e8;
+    touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;
+    -webkit-tap-highlight-color:transparent;overscroll-behavior:none}
+  canvas{display:block;width:100%;height:100%;touch-action:none;outline:none}
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+
+/* =====================================================================
+   c87「おふろの せんを ぬく」
+   核：気づかれないように栓をそっと引き、くつろぐ客から湯を抜ききる。
+   入力：1回のドラッグの道のり L(px) と 速さの最大 vPeak(px/s)
+   ===================================================================== */
+
+/* ---------- 定数（物量の数値指定） ---------- */
+const DEG = Math.PI / 180;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+const TUB = { x0: -2.0, x1: 2.0, z0: -1.1, z1: 1.1, rimY: 0.80, wall: 0.16 }; // 内寸 4.0m×2.2m・深さ80cm・壁厚16cm
+const FLOOR_Y = 0.36;                                   // 洗い場の床（縁は床から44cm）
+const BENCH = { z0: -1.1, z1: -0.74, top: 0.26 };       // 腰掛け段 奥行36cm・高さ26cm
+const W0 = 0.70;                                        // 最初の湯 70cm（肩まで）
+const DRAIN = { x: 0.0, z: 0.05 };                      // 排水口
+const L_POP = 900;                                      // 1回の道のり ≥ 900px で栓が抜ける
+const V_WARN = 1300, V_LOUD = 2200;                     // 速さ px/s：1300以上で「ごぼ」、2200以上で「ゴボボッ」
+const RATE = 0.25;                                      // 栓の開き1.0で毎秒25cm減る
+const LIFT_CAP = 0.92, LIFT_MIN = 0.2, LIFT_TAU = 0.55; // 栓の開き：最大0.92、離すと最低0.2、0.55秒で閉じていく
+const SUS_GAIN = 0.6, SUS_DECAY = 0.06;                 // 気づき度：1回の「ごぼ」で最大+0.6、毎秒-0.06
+const STAGE_LV = [0.55, 0.40, 0.18];                    // 肩 ≥0.55 > 胸 ≥0.40 > 腰 ≥0.18 > 底
+const SPLASH_A = 0.06, SPLASH_TAU = 2.0, WAVE_V = 1.3;  // 座り込みの波：深さ6cm・減衰2秒・毎秒1.3m
+const DISPLACE = 0.008;                                 // 座り込むと体が沈んで湯が8mm上がる
+const DRY_LV = 0.02;                                    // 湯が2cm未満で「乾いた底」
+const EMPTY_LV = 0.004;
+const POP_RATE = 0.03, DUCK_PULL = 1.2, CLOG_N = 2;     // 栓が抜けたら：毎秒3cm・アヒルを毎秒1.2mで吸う・2羽で詰まる
+const DT = 1 / 120;
+// 客5人：x位置・体の大きさ・座り込む水位（腰の高さ）
+const BATHERS = [
+  { x: -1.6, s: 1.15, slide: 0.47, skin: 0xe9b48e, towel: 0xffffff, kind: 'ojisan' },
+  { x: -0.8, s: 0.95, slide: 0.44, skin: 0xf3cdb0, towel: 0xf7c6d4, kind: 'obaachan' },
+  { x: 0.0, s: 0.72, slide: 0.38, skin: 0xf7d3b4, towel: 0xfff2a8, kind: 'kodomo' },
+  { x: 0.8, s: 1.05, slide: 0.35, skin: 0xdba27c, towel: 0xbfe3ff, kind: 'yaseotoko' },
+  { x: 1.6, s: 1.0, slide: 0.29, skin: 0xf0c4a2, towel: 0xc9f0c8, kind: 'obasan' },
+];
+const DUCK_HOME = [[-1.1, 0.55], [0.9, 0.75], [1.5, 0.15]];
+
+/* ---------- レンダラ・シーン ---------- */
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const canvas = renderer.domElement;
+
+const scene = new THREE.Scene();
+const BG = new THREE.Color(0xd6e6e8);
+scene.background = BG;
+scene.fog = new THREE.Fog(BG, 10, 24);
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.05, 60);
+
+(function makeEnv() {
+  const es = new THREE.Scene();
+  const g = new THREE.SphereGeometry(20, 32, 16);
+  const pos = g.attributes.position, col = [];
+  const top = new THREE.Color(1.0, 0.98, 0.93), hor = new THREE.Color(0.82, 0.9, 0.92), bot = new THREE.Color(0.42, 0.5, 0.52), c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i) / 20;
+    if (y >= 0) c.copy(hor).lerp(top, Math.pow(y, 0.7)); else c.copy(hor).lerp(bot, Math.min(1, -y * 3));
+    col.push(c.r, c.g, c.b);
+  }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  es.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+  for (const [x, z] of [[-4, -2], [4, -2], [0, 4]]) {
+    const p = new THREE.Mesh(new THREE.PlaneGeometry(6, 3), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 5, 4.6), side: THREE.DoubleSide }));
+    p.position.set(x, 9, z); p.lookAt(0, 0, 0); es.add(p);
+  }
+  const pm = new THREE.PMREMGenerator(renderer);
+  scene.environment = pm.fromScene(es, 0.04).texture;
+  pm.dispose();
+})();
+scene.environmentIntensity = 0.8;
+
+const hemi = new THREE.HemisphereLight(0xfff6ea, 0x6d8a90, 0.55);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xfff1dc, 2.3);
+sun.position.set(2.4, 7.0, 4.2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -4.2, right: 4.2, top: 3.4, bottom: -3.4, near: 1, far: 18 });
+sun.shadow.camera.updateProjectionMatrix();
+sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02;
+scene.add(sun); scene.add(sun.target);
+const warm = new THREE.PointLight(0xffd9a8, 5, 7, 2);
+warm.position.set(0, 2.3, 0.4);
+scene.add(warm);
+
+/* ---------- テクスチャ（タイル・壁画） ---------- */
+function mulberry32(a) { return function () { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function tileCanvas(base, grout, n, seed) {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d'); const rnd = mulberry32(seed);
+  g.fillStyle = grout; g.fillRect(0, 0, 256, 256);
+  const s = 256 / n, b = new THREE.Color(base);
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    const k = 0.93 + rnd() * 0.12;
+    g.fillStyle = `rgb(${Math.min(255, b.r * 255 * k) | 0},${Math.min(255, b.g * 255 * k) | 0},${Math.min(255, b.b * 255 * k) | 0})`;
+    g.fillRect(i * s + 2, j * s + 2, s - 4, s - 4);
+    g.fillStyle = 'rgba(255,255,255,0.18)'; g.fillRect(i * s + 3, j * s + 3, s - 6, 3);
+  }
+  return c;
+}
+const CANV = {
+  aqua: tileCanvas(0x7fcfe0, '#5a9aa8', 4, 3),
+  white: tileCanvas(0xeef2f2, '#a9b6b8', 4, 7),
+  blue: tileCanvas(0x5d9fd6, '#3f6f99', 4, 11),
+};
+function tileMat(kind, w, h, size, extra) {
+  const t = new THREE.CanvasTexture(CANV[kind]);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  t.repeat.set(w / (size * 4), h / (size * 4));
+  return new THREE.MeshStandardMaterial(Object.assign({ map: t, roughness: 0.22, metalness: 0 }, extra || {}));
+}
+function muralTexture() {
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 340;
+  const g = c.getContext('2d');
+  const sky = g.createLinearGradient(0, 0, 0, 340); sky.addColorStop(0, '#5fa8e6'); sky.addColorStop(0.7, '#cfe8f7'); sky.addColorStop(1, '#eaf6fb');
+  g.fillStyle = sky; g.fillRect(0, 0, 1024, 340);
+  g.fillStyle = 'rgba(255,255,255,0.9)';
+  for (const [x, y, r] of [[150, 70, 34], [195, 62, 42], [240, 74, 30], [770, 52, 30], [812, 44, 40], [856, 58, 28]]) { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); }
+  g.fillStyle = '#3d6fb4'; g.beginPath(); g.moveTo(170, 300); g.lineTo(470, 92); g.lineTo(554, 92); g.lineTo(854, 300); g.closePath(); g.fill();
+  g.fillStyle = '#ffffff'; g.beginPath(); g.moveTo(400, 141); g.lineTo(470, 92); g.lineTo(554, 92); g.lineTo(624, 141);
+  for (let i = 0; i <= 8; i++) g.lineTo(624 - i * 28, 141 + (i % 2 ? 16 : 0)); g.closePath(); g.fill();
+  g.fillStyle = '#5aa35e'; g.beginPath(); g.moveTo(0, 340); g.lineTo(0, 262); g.quadraticCurveTo(170, 214, 330, 270); g.quadraticCurveTo(520, 230, 700, 276); g.quadraticCurveTo(880, 222, 1024, 256); g.lineTo(1024, 340); g.fill();
+  g.fillStyle = '#2f6fa8'; g.fillRect(0, 300, 1024, 40);
+  g.strokeStyle = '#e8f6ff'; g.lineWidth = 5;
+  for (let x = 0; x < 1024; x += 64) { g.beginPath(); g.arc(x + 32, 318, 22, Math.PI, 0); g.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+function dotTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d'); const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+/* ---------- 材質（PBR） ---------- */
+const M = {
+  granite: new THREE.MeshStandardMaterial({ color: 0xb9bcb8, roughness: 0.32, metalness: 0 }),
+  chrome: new THREE.MeshStandardMaterial({ color: 0xdde3e6, roughness: 0.12, metalness: 1 }),
+  dark: new THREE.MeshStandardMaterial({ color: 0x23282b, roughness: 0.5, metalness: 0.2 }),
+  rubber: new THREE.MeshPhysicalMaterial({ color: 0xc8403a, roughness: 0.45, metalness: 0, clearcoat: 0.3 }),
+  duck: new THREE.MeshPhysicalMaterial({ color: 0xffd23a, roughness: 0.28, metalness: 0, clearcoat: 0.6, clearcoatRoughness: 0.2 }),
+  beak: new THREE.MeshPhysicalMaterial({ color: 0xff8a1e, roughness: 0.3, clearcoat: 0.5 }),
+  eye: new THREE.MeshStandardMaterial({ color: 0x1b1b1f, roughness: 0.25 }),
+  bucket: new THREE.MeshPhysicalMaterial({ color: 0xffd65a, roughness: 0.35, clearcoat: 0.4, emissive: 0xffc23a, emissiveIntensity: 0 }),
+  stool: new THREE.MeshPhysicalMaterial({ color: 0xf2f2ee, roughness: 0.4, clearcoat: 0.3 }),
+  mirror: new THREE.MeshStandardMaterial({ color: 0xeaf2f4, roughness: 0.04, metalness: 1 }),
+  foam: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, transparent: true, opacity: 0.0, depthWrite: false }),
+  bubble: new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.05, transparent: true, opacity: 0.7, clearcoat: 1 }),
+  wet: new THREE.MeshStandardMaterial({ color: 0x2c5f6a, roughness: 0.05, metalness: 0, transparent: true, opacity: 0.0, depthWrite: false }),
+};
+
+/* ---------- 銭湯（湯船・洗い場・壁画） ---------- */
+const tubW = TUB.x1 - TUB.x0, tubD = TUB.z1 - TUB.z0, H = TUB.rimY, OUT = TUB.wall;
+function add(mesh, cast = false, recv = true) { mesh.castShadow = cast; mesh.receiveShadow = recv; scene.add(mesh); return mesh; }
+function plane(w, h, mat) { return new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat); }
+{ // 湯船の内側（床と4面の壁）
+  const f = add(plane(tubW, tubD, tileMat('aqua', tubW, tubD, 0.1))); f.rotation.x = -Math.PI / 2;
+  const m = tileMat('aqua', tubW, H, 0.1), m2 = tileMat('aqua', tubD, H, 0.1);
+  const b = add(plane(tubW, H, m)); b.position.set(0, H / 2, TUB.z0);
+  const fr = add(plane(tubW, H, m)); fr.position.set(0, H / 2, TUB.z1); fr.rotation.y = Math.PI;
+  const l = add(plane(tubD, H, m2)); l.position.set(TUB.x0, H / 2, 0); l.rotation.y = Math.PI / 2;
+  const r = add(plane(tubD, H, m2)); r.position.set(TUB.x1, H / 2, 0); r.rotation.y = -Math.PI / 2;
+  // 腰掛け段
+  const bd = BENCH.z1 - BENCH.z0;
+  const top = add(plane(tubW, bd, tileMat('blue', tubW, bd, 0.1))); top.rotation.x = -Math.PI / 2; top.position.set(0, BENCH.top, (BENCH.z0 + BENCH.z1) / 2);
+  const bf = add(plane(tubW, BENCH.top, tileMat('blue', tubW, BENCH.top, 0.1))); bf.position.set(0, BENCH.top / 2, BENCH.z1);
+  // 縁（御影石）
+  const rimH = 0.06, ry = H + rimH / 2;
+  add(new THREE.Mesh(new THREE.BoxGeometry(tubW + 2 * OUT + 0.04, rimH, OUT + 0.04), M.granite), true).position.set(0, ry, TUB.z1 + OUT / 2);
+  add(new THREE.Mesh(new THREE.BoxGeometry(tubW + 2 * OUT + 0.04, rimH, OUT + 0.04), M.granite), true).position.set(0, ry, TUB.z0 - OUT / 2);
+  add(new THREE.Mesh(new THREE.BoxGeometry(OUT + 0.04, rimH, tubD), M.granite), true).position.set(TUB.x0 - OUT / 2, ry, 0);
+  add(new THREE.Mesh(new THREE.BoxGeometry(OUT + 0.04, rimH, tubD), M.granite), true).position.set(TUB.x1 + OUT / 2, ry, 0);
+  // 外壁
+  const oh = H - FLOOR_Y, ow = tubW + 2 * OUT, od = tubD + 2 * OUT;
+  const of = add(plane(ow, oh, tileMat('blue', ow, oh, 0.1))); of.position.set(0, (H + FLOOR_Y) / 2, TUB.z1 + OUT);
+  const ol = add(plane(od, oh, tileMat('blue', od, oh, 0.1))); ol.position.set(TUB.x0 - OUT, (H + FLOOR_Y) / 2, 0); ol.rotation.y = -Math.PI / 2;
+  const orr = add(plane(od, oh, tileMat('blue', od, oh, 0.1))); orr.position.set(TUB.x1 + OUT, (H + FLOOR_Y) / 2, 0); orr.rotation.y = Math.PI / 2;
+  // 洗い場の床
+  const fx = TUB.x1 + OUT, fz = TUB.z1 + OUT;
+  const floors = [[-6, 6, fz, 6.5], [-6, -fx, -1.3, fz], [fx, 6, -1.3, fz]];
+  for (const [x0, x1, z0, z1] of floors) {
+    const w = x1 - x0, d = z1 - z0;
+    const g = add(plane(w, d, tileMat('white', w, d, 0.15, { roughness: 0.3 }))); g.rotation.x = -Math.PI / 2; g.position.set((x0 + x1) / 2, FLOOR_Y, (z0 + z1) / 2);
+  }
+  // 奥の壁と壁画
+  const wl = add(plane(12, 1.25, tileMat('white', 12, 1.25, 0.15))); wl.position.set(0, 0.62, -1.27);
+  const mural = add(plane(10, 3.3, new THREE.MeshStandardMaterial({ map: muralTexture(), roughness: 0.7 }))); mural.position.set(0, 2.92, -1.27);
+  const wb = add(plane(12, 5, new THREE.MeshStandardMaterial({ color: 0xe8e2d2, roughness: 0.8 }))); wb.position.set(0, 2.5, -1.29);
+  for (const sx of [-1, 1]) {
+    const sw = add(plane(7.8, 4.6, tileMat('white', 7.8, 4.6, 0.15))); sw.position.set(sx * 6, 2.3, 2.6); sw.rotation.y = -sx * Math.PI / 2;
+  }
+}
+// 洗い場のカラン・鏡・椅子・桶（左右に4つずつ）
+const bucketGeo = new THREE.LatheGeometry([
+  new THREE.Vector2(0, 0), new THREE.Vector2(0.10, 0), new THREE.Vector2(0.116, 0.006), new THREE.Vector2(0.13, 0.12),
+  new THREE.Vector2(0.121, 0.12), new THREE.Vector2(0.108, 0.014), new THREE.Vector2(0, 0.014)], 28);
+const bucketBgMat = new THREE.MeshPhysicalMaterial({ color: 0xffd65a, roughness: 0.35, clearcoat: 0.4, side: THREE.DoubleSide });
+for (const sx of [-1, 1]) for (let k = 0; k < 4; k++) {
+  const z = -0.4 + k * 1.3, wx = sx * 5.98;
+  add(new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.06, 1.1), M.granite), true).position.set(sx * 5.78, 0.78, z);
+  const mr = add(plane(0.55, 0.62, M.mirror)); mr.position.set(wx - sx * 0.005, 1.4, z); mr.rotation.y = -sx * Math.PI / 2;
+  const sp = add(new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.2, 10), M.chrome), true); sp.rotation.z = Math.PI / 2; sp.position.set(sx * 5.88, 0.95, z);
+  for (const [dz, c] of [[-0.12, 0xe0453c], [0.12, 0x3c7be0]]) add(new THREE.Mesh(new THREE.SphereGeometry(0.035, 12, 8), new THREE.MeshStandardMaterial({ color: c, roughness: 0.3 })), true).position.set(sx * 5.92, 0.93, z + dz);
+  add(new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.16, 0.24, 20), M.stool), true).position.set(sx * 5.15, FLOOR_Y + 0.12, z);
+  add(new THREE.Mesh(bucketGeo, bucketBgMat), true).position.set(sx * 5.7, 0.81, z + 0.28);
+}
+
+/* ---------- 排水口・栓・鎖 ---------- */
+add(new THREE.Mesh(new THREE.CircleGeometry(0.07, 24).rotateX(-Math.PI / 2), M.dark)).position.set(DRAIN.x, 0.003, DRAIN.z);
+add(new THREE.Mesh(new THREE.TorusGeometry(0.078, 0.012, 8, 28).rotateX(Math.PI / 2), M.chrome), true).position.set(DRAIN.x, 0.008, DRAIN.z);
+const plugG = new THREE.Group(); scene.add(plugG);
+{
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.058, 0.055, 24), M.rubber); body.position.y = 0.0275; body.castShadow = true; plugG.add(body);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.024, 0.006, 8, 16), M.chrome); ring.position.y = 0.075; ring.castShadow = true; plugG.add(ring);
+}
+const LINK_N = 70;
+const chainMesh = new THREE.InstancedMesh(new THREE.TorusGeometry(0.012, 0.0035, 6, 10), M.chrome, LINK_N);
+chainMesh.castShadow = true; chainMesh.frustumCulled = false; scene.add(chainMesh);
+const pullRing = add(new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.008, 8, 20), M.chrome), true);
+const hintMat = new THREE.MeshBasicMaterial({ color: 0xfff3b0, transparent: true, opacity: 0, depthWrite: false });
+const hintRing = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.012, 8, 32), hintMat); scene.add(hintRing);
+
+/* ---------- 戻す用の桶（終わったあとにタップ） ---------- */
+const resetBucket = add(new THREE.Mesh(bucketGeo, M.bucket), true);
+resetBucket.scale.setScalar(0.92);
+const RESET_POS = new THREE.Vector3(-0.78, H + 0.06, TUB.z1 + OUT / 2);
+resetBucket.position.copy(RESET_POS);
+
+/* ---------- アヒル3羽 ---------- */
+function makeDuck() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.065, 20, 14), M.duck); body.scale.set(1.25, 0.8, 1); g.add(body);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.042, 18, 12), M.duck); head.position.set(0.05, 0.07, 0); g.add(head);
+  const beak = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 8), M.beak); beak.scale.set(1.4, 0.5, 1); beak.position.set(0.09, 0.064, 0); g.add(beak);
+  const tail = new THREE.Mesh(new THREE.ConeGeometry(0.025, 0.05, 10), M.duck); tail.rotation.z = Math.PI / 2 + 0.6; tail.position.set(-0.085, 0.03, 0); g.add(tail);
+  for (const s of [-1, 1]) { const e = new THREE.Mesh(new THREE.SphereGeometry(0.008, 8, 6), M.eye); e.position.set(0.078, 0.085, s * 0.022); g.add(e); }
+  g.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  scene.add(g);
+  return g;
+}
+
+/* ---------- お湯（水面グリッド・湯の体積・濡れた壁） ---------- */
+const SEG_X = 96, SEG_Z = 52;
+const surfGeo = new THREE.PlaneGeometry(tubW - 0.01, tubD - 0.01, SEG_X, SEG_Z); surfGeo.rotateX(-Math.PI / 2);
+const surfBase = Float32Array.from(surfGeo.attributes.position.array);
+const surfMat = new THREE.MeshPhysicalMaterial({ color: 0x4fbfd2, roughness: 0.08, metalness: 0, transparent: true, opacity: 0.42, envMapIntensity: 0.7 });
+const surf = new THREE.Mesh(surfGeo, surfMat); surf.receiveShadow = true; surf.renderOrder = 2; scene.add(surf);
+const volMat = new THREE.MeshStandardMaterial({ color: 0x3fb2c4, transparent: true, opacity: 0.3, roughness: 0.2, side: THREE.BackSide, depthWrite: false });
+const vol = new THREE.Mesh(new THREE.BoxGeometry(tubW - 0.012, 1, tubD - 0.012).translate(0, 0.5, 0), volMat); vol.renderOrder = 1; scene.add(vol);
+const wetBands = [];
+{ // 湯が抜けたあとの濡れたタイル（抜けた量がそのまま帯になる）
+  const g = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0);
+  for (const [x, z, ry, w] of [[0, TUB.z0 + 0.004, 0, tubW], [0, TUB.z1 - 0.004, Math.PI, tubW], [TUB.x0 + 0.004, 0, Math.PI / 2, tubD], [TUB.x1 - 0.004, 0, -Math.PI / 2, tubD]]) {
+    const p = new THREE.Mesh(g, M.wet); p.position.set(x, 0, z); p.rotation.y = ry; p.scale.x = w; p.renderOrder = 3; scene.add(p); wetBands.push(p);
+  }
+}
+// 渦の泡（3Dのらせん）
+const VDIP = r => -0.12 * Math.exp(-r * r / 0.05);
+const vortexG = new THREE.Group(); scene.add(vortexG);
+for (let arm = 0; arm < 3; arm++) {
+  const pts = [];
+  for (let i = 0; i <= 44; i++) {
+    const u = i / 44, a = u * 2.4 * Math.PI * 2 + arm * Math.PI * 2 / 3, r = 0.035 + 0.5 * Math.pow(u, 1.3);
+    pts.push(new THREE.Vector3(r * Math.cos(a), VDIP(r) + 0.006, r * Math.sin(a)));
+  }
+  vortexG.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 80, 0.007, 5, false), M.foam));
+}
+// 泡つぶ・しぶき
+const BUB_N = 60, DROP_N = 90;
+const bubMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), M.bubble, BUB_N); bubMesh.frustumCulled = false; scene.add(bubMesh);
+const dropMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 8, 6), new THREE.MeshPhysicalMaterial({ color: 0xcff4fa, roughness: 0.05, transparent: true, opacity: 0.8, clearcoat: 1 }), DROP_N);
+dropMesh.frustumCulled = false; scene.add(dropMesh);
+// 湯気
+const STEAM_N = 170;
+const steamGeo = new THREE.BufferGeometry();
+const steamPos = new Float32Array(STEAM_N * 3), steamSeed = [];
+for (let i = 0; i < STEAM_N; i++) steamSeed.push({ x: lerp(TUB.x0, TUB.x1, Math.random()), z: lerp(TUB.z0, TUB.z1, Math.random()), h: Math.random() * 1.6, sp: 0.12 + Math.random() * 0.12, ph: Math.random() * 6 });
+steamGeo.setAttribute('position', new THREE.BufferAttribute(steamPos, 3));
+const steamMat = new THREE.PointsMaterial({ size: 0.55, map: dotTexture(), transparent: true, opacity: 0.16, depthWrite: false, color: 0xffffff });
+const steam = new THREE.Points(steamGeo, steamMat); steam.renderOrder = 4; scene.add(steam);
+
+/* ---------- 客（5人・すべて3Dの部品で組む） ---------- */
+const cheekMat = new THREE.MeshStandardMaterial({ color: 0xff9aa4, roughness: 0.6 });
+const mouthMat = new THREE.MeshStandardMaterial({ color: 0x9b3a3a, roughness: 0.5 });
+const HAIR = { ojisan: 0x4a4a4a, obaachan: 0xd9d6d2, kodomo: 0x2a2320, yaseotoko: 0x26221f, obasan: 0x6b3f2a };
+function cap(r, len, mat) { const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 6, 14), mat); m.castShadow = true; return m; }
+function sph(r, mat, sx = 1, sy = 1, sz = 1) { const m = new THREE.Mesh(new THREE.SphereGeometry(r, 22, 16), mat); m.scale.set(sx, sy, sz); m.castShadow = true; return m; }
+function towelGeo(w, h, d) {
+  const g = new THREE.BoxGeometry(w, h, d, 8, 1, 6), p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) { const x = p.getX(i) / (w / 2), z = p.getZ(i) / (d / 2); p.setY(i, p.getY(i) - 0.35 * w * (x * x * 0.25 + z * z * 0.12)); }
+  g.computeVertexNormals(); return g;
+}
+function makeBather(def, idx) {
+  const s = def.s, big = def.kind === 'ojisan' ? 1.18 : def.kind === 'yaseotoko' ? 0.86 : 1;
+  const skin = new THREE.MeshStandardMaterial({ color: def.skin, roughness: 0.55, metalness: 0 });
+  const hairM = new THREE.MeshStandardMaterial({ color: HAIR[def.kind], roughness: 0.75 });
+  const towelM = new THREE.MeshStandardMaterial({ color: def.towel, roughness: 0.95 });
+  const root = new THREE.Group(), body = new THREE.Group(), torso = new THREE.Group();
+  root.add(body); body.add(torso);
+  const trunk = cap(0.16 * s * big, 0.2 * s, skin); trunk.position.y = 0.22 * s; trunk.scale.z = 0.86; torso.add(trunk);
+  if (def.kind === 'ojisan') { const belly = sph(0.15 * s, skin, 1, 0.9, 1); belly.position.set(0, 0.16 * s, 0.08 * s); torso.add(belly); }
+  const wrap = new THREE.Mesh(new THREE.CylinderGeometry(0.168 * s * big, 0.172 * s * big, 0.11 * s, 22), towelM); wrap.position.y = 0.05 * s; wrap.scale.z = 0.9; wrap.castShadow = true; body.add(wrap);
+  // 頭
+  const headG = new THREE.Group(); headG.position.y = 0.43 * s; torso.add(headG);
+  headG.add(cap(0.055 * s, 0.05 * s, skin));
+  const hr = 0.135 * s;
+  const face = new THREE.Group(); face.position.y = 0.13 * s; headG.add(face);
+  face.add(sph(hr, skin));
+  const eyes = [], cheeks = [], brows = [];
+  for (const sd of [-1, 1]) {
+    const e = sph(0.017 * s, M.eye); e.position.set(sd * 0.048 * s, 0.018 * s, hr * 0.93); face.add(e); eyes.push(e);
+    const c = sph(0.027 * s, cheekMat, 1, 0.7, 0.4); c.position.set(sd * 0.076 * s, -0.028 * s, hr * 0.85); face.add(c); cheeks.push(c);
+    const b = cap(0.006 * s, 0.03 * s, hairM); b.rotation.z = Math.PI / 2; b.position.set(sd * 0.05 * s, 0.064 * s, hr * 0.9); face.add(b); brows.push(b);
+  }
+  const nose = sph(0.02 * s, skin); face.add(nose); nose.position.set(0, -0.006 * s, hr * 0.98);
+  const smile = new THREE.Mesh(new THREE.TorusGeometry(0.022 * s, 0.005 * s, 6, 14, Math.PI), mouthMat); smile.rotation.z = Math.PI; smile.position.set(0, -0.05 * s, hr * 0.93); face.add(smile);
+  const mouthO = sph(0.015 * s, mouthMat, 1, 1.2, 0.5); mouthO.position.set(0, -0.058 * s, hr * 0.93); mouthO.visible = false; face.add(mouthO);
+  // 髪
+  if (def.kind === 'ojisan') { const mu = cap(0.012 * s, 0.05 * s, hairM); mu.rotation.z = Math.PI / 2; mu.position.set(0, -0.03 * s, hr * 0.96); face.add(mu); }
+  else {
+    const hc = sph(hr * 1.04, hairM, 1, 0.78, 1.02); hc.position.set(0, 0.035 * s, -0.022 * s); face.add(hc);
+    if (def.kind === 'obaachan') { const bun = sph(0.06 * s, hairM); bun.position.set(0, 0.07 * s, -0.12 * s); face.add(bun); }
+    if (def.kind === 'kodomo') { const tf = sph(0.03 * s, hairM, 0.6, 1.4, 0.6); tf.position.set(0.02 * s, 0.14 * s, 0.02 * s); tf.rotation.z = -0.5; face.add(tf); }
+    if (def.kind === 'obasan') for (let k = 0; k < 7; k++) { const cu = sph(0.04 * s, hairM); const a = (k / 7) * Math.PI * 2; cu.position.set(Math.cos(a) * hr * 0.9, 0.02 * s, Math.sin(a) * hr * 0.75 - 0.03 * s); face.add(cu); }
+  }
+  const towel = new THREE.Mesh(towelGeo(0.2 * s, 0.045 * s, 0.15 * s), towelM); towel.castShadow = true;
+  towel.position.set(0, hr * 0.98 + 0.01 * s, 0); face.add(towel);
+  // 腕
+  const arms = [];
+  for (const sd of [-1, 1]) {
+    const sh = new THREE.Group(); sh.position.set(sd * 0.19 * s * big, 0.37 * s, 0); torso.add(sh);
+    const up = cap(0.05 * s, 0.13 * s, skin); up.position.y = -0.1 * s; sh.add(up);
+    const el = new THREE.Group(); el.position.y = -0.2 * s; sh.add(el);
+    const fo = cap(0.045 * s, 0.12 * s, skin); fo.position.y = -0.09 * s; el.add(fo);
+    const hand = sph(0.05 * s, skin); hand.position.y = -0.19 * s; el.add(hand);
+    arms.push({ sd, sh, el, hand });
+  }
+  // 脚
+  const legs = [];
+  for (const sd of [-1, 1]) {
+    const hip = new THREE.Group(); hip.position.set(sd * 0.09 * s, 0.05 * s, 0.02 * s); body.add(hip);
+    const th = cap(0.075 * s * Math.sqrt(big), 0.18 * s, skin); th.position.y = -0.13 * s; hip.add(th);
+    const kn = new THREE.Group(); kn.position.y = -0.26 * s; hip.add(kn);
+    const sn = cap(0.06 * s, 0.18 * s, skin); sn.position.y = -0.13 * s; kn.add(sn);
+    const ft = sph(0.05 * s, skin, 0.9, 0.6, 1.6); ft.position.set(0, -0.27 * s, 0.03 * s); kn.add(ft);
+    legs.push({ sd, hip, kn });
+  }
+  scene.add(root);
+  root.traverse(o => { if (o.isMesh) { o.castShadow = true; o.userData.bather = idx; } });
+  return { def, idx, s, root, body, torso, headG, face, eyes, cheeks, brows, smile, mouthO, towel, arms, legs, skin };
+}
+// 姿勢（関節角の組）
+const POSE = {
+  bench: { thigh: -90, knee: 90, lean: -4, shX: -14, shZ: 10, elX: -60, elZ: 0, rise: 0 },
+  floor: { thigh: -76, knee: 34, lean: -8, shX: -20, shZ: 12, elX: -50, elZ: 0, rise: 0 },
+  dry:   { thigh: -58, knee: 78, lean: 10, shX: -48, shZ: 8, elX: -40, elZ: 0, rise: 0 },
+  stand: { thigh: 0, knee: 0, lean: 0, shX: 0, shZ: 42, elX: 0, elZ: 105, rise: 1 },
+  push:  { thigh: -40, knee: 70, lean: 55, shX: -70, shZ: 6, elX: -10, elZ: 0, rise: 0.62 },
+  slide: { thigh: -60, knee: 50, lean: -24, shX: -60, shZ: 40, elX: -30, elZ: 0, rise: 0.15 },
+};
+function applyPose(b, p) {
+  for (const L of b.legs) { L.hip.rotation.x = p.thigh * DEG; L.kn.rotation.x = p.knee * DEG; }
+  b.torso.rotation.x = p.lean * DEG;
+  for (const A of b.arms) { A.sh.rotation.x = p.shX * DEG; A.sh.rotation.z = A.sd * p.shZ * DEG; A.el.rotation.x = p.elX * DEG; A.el.rotation.z = -A.sd * p.elZ * DEG; }
+  b.body.position.y = p.rise * 0.47 * b.s;
+}
+
+/* =====================================================================
+   状態
+   ===================================================================== */
+const V3 = THREE.Vector3;
+const bathers = BATHERS.map((d, i) => makeBather(d, i));
+for (const b of bathers) { b.pos = new V3(); b.from = new V3(); b.to = new V3(); b.cur = {}; }
+const ducks = DUCK_HOME.map(h => ({ g: makeDuck(), home: h, x: 0, z: 0, vx: 0, vz: 0, y: 0, st: 'float', yaw: 0, k: -1, sq: 0 }));
+const rings = [], bubbles = [], drops = [];
+let W, phase, stageIdx, lift, liftTarget, plugSt, plugT, lodged, vortexS, simT, strokes, focusIdx, noticer, pushed, endT, camYaw, camShake, chainJiggle, history, lastOutcome, stroke;
+const plugPos = new V3();
+const STAGE_ID = ['', 'ST1_KATA', 'ST2_MUNE', 'ST3_KOSHI', 'ST4_SOKO'];
+const benchPos = b => new V3(b.def.x, BENCH.top, -0.9);
+const floorPos = b => new V3(b.def.x * 0.94, 0, -0.5);
+const awake = b => b.st === 'soak' || b.st === 'floor';
+const drainDist = b => Math.hypot(b.pos.x - DRAIN.x, b.pos.z - DRAIN.z);
+const proxW = b => clamp(1.2 - drainDist(b) / 2.0, 0.5, 1.0);
+function log(ev, o) { history.push(Object.assign({ t: +simT.toFixed(2), ev, W: +W.toFixed(3) }, o || {})); }
+
+function resetGame() {
+  W = W0; phase = 'PLAY'; stageIdx = 1; lift = 0; liftTarget = 0; plugSt = 'in'; plugT = 0; lodged = 0; vortexS = 0;
+  simT = 0; strokes = 0; focusIdx = -1; noticer = -1; pushed = false; endT = 0; camYaw = 0; camShake = 0; chainJiggle = 0;
+  history = []; lastOutcome = null; stroke = null;
+  rings.length = 0; bubbles.length = 0; drops.length = 0;
+  plugPos.set(DRAIN.x, 0, DRAIN.z);
+  for (const b of bathers) {
+    b.st = 'soak'; b.t = 0; b.sus = 0; b.wait = 0; b.sneeze = 0; b.cause = '';
+    b.pos.copy(benchPos(b)); Object.assign(b.cur, POSE.bench); b.tgt = POSE.bench; b.yaw = 0; b.eye = 0; b.look = 0; b.slip = 0;
+    b.root.position.copy(b.pos); b.root.rotation.set(0, 0, 0);
+  }
+  for (const d of ducks) { d.x = d.home[0]; d.z = d.home[1]; d.vx = d.vz = 0; d.st = 'float'; d.k = -1; d.y = W + 0.012; d.g.rotation.set(0, 0, 0); }
+  log('reset');
+}
+
+/* ---------- 入力の評価（ドラッグの道のり L・速さ v を条件式で直接使う） ---------- */
+function strokeStart() { stroke = (phase === 'PLAY' && plugSt === 'in') ? { L: 0, vPeak: 0 } : null; }
+function strokeMove(L, v, dx) {
+  if (phase === 'PLAY') {
+    if (!stroke || plugSt !== 'in') return;
+    stroke.L = L; stroke.vPeak = Math.max(stroke.vPeak, v);
+    if (v >= V_LOUD && bathers.some(awake)) { loudGurgle(v, L); return; }   // 分岐A：速すぎる → ばれる
+    if (L >= L_POP) { popPlug(L, stroke.vPeak); return; }                  // 分岐B：引きすぎ → 栓が抜ける
+    liftTarget = Math.min(LIFT_CAP, L / L_POP);                            // 分岐C：そっと → 栓が少し浮く
+  } else if (phase === 'S_EMPTY') camYaw = clamp(camYaw - dx * 0.004, -0.8, 0.8);
+  else if (phase === 'S_CAUGHT') camShake = 0.3;
+  else if (phase === 'S_CLOG') chainJiggle = 1;
+}
+function strokeEnd() {
+  if (phase !== 'PLAY' || !stroke) { stroke = null; return; }
+  const { L, vPeak } = stroke; stroke = null;
+  strokes++;
+  lift = Math.max(lift, LIFT_MIN); liftTarget = 0;                         // ドラッグすれば必ず少しは減る
+  if (vPeak >= V_WARN && vPeak < V_LOUD && bathers.some(awake)) warnGurgle(vPeak);
+  log('stroke', { L: Math.round(L), vPeak: Math.round(vPeak), lift: +lift.toFixed(2) });
+}
+function loudGurgle(v, L) {
+  const aw = bathers.filter(awake);
+  let n = aw[0]; for (const b of aw) if (proxW(b) > proxW(n)) n = b;
+  for (const b of aw) b.sus = Math.max(b.sus, 0.75);
+  n.sus = 1;
+  burstBubbles(40, 0.9); sfx.gurgle(1.0);
+  log('loud', { v: Math.round(v), L: Math.round(L), who: n.idx });
+  stroke = null; liftTarget = 0;
+  enterCaught(n);
+}
+function warnGurgle(v) {
+  const k = (v - V_WARN) / (V_LOUD - V_WARN);
+  for (const b of bathers) if (awake(b)) b.sus += SUS_GAIN * k * proxW(b);
+  burstBubbles(12, 0.4); sfx.gurgle(0.45);
+  log('warn', { v: Math.round(v), sus: bathers.map(b => +b.sus.toFixed(2)) });
+}
+function popPlug(L, v) {
+  plugSt = 'out'; plugT = 0; stroke = null; liftTarget = 0; lift = 1;
+  for (const d of ducks) if (d.st !== 'lodged') d.st = 'suck';
+  burstBubbles(30, 0.8); spawnDrops(DRAIN.x, W, DRAIN.z, 14, 1.4); sfx.pop(); sfx.gurgle(0.6);
+  log('pop', { L: Math.round(L), v: Math.round(v) });
+}
+
+/* ---------- 終わり方 ---------- */
+function enterCaught(b) {
+  phase = 'S_CAUGHT'; noticer = b.idx; b.st = 'stand'; b.t = 0; endT = 0; focusIdx = -1;
+  lastOutcome = { id: 'S_CAUGHT', who: b.idx, W: +W.toFixed(3) };
+  log('S_CAUGHT', { who: b.idx });
+  sfx.huh();
+}
+function enterClog() {
+  phase = 'S_CLOG'; endT = 0; focusIdx = -1; lift = 0;
+  lastOutcome = { id: 'S_CLOG', lodged, W: +W.toFixed(3) };
+  log('S_CLOG', { lodged }); sfx.squeak(1.2);
+}
+function enterEmpty() {
+  phase = 'S_EMPTY'; endT = 0; focusIdx = -1;
+  lastOutcome = { id: 'S_EMPTY', dry: bathers.filter(b => b.st === 'dry').length, W };
+  log('S_EMPTY'); sfx.chime();
+}
+
+/* ---------- 波（座り込みのしぶき）：要素B→要素Cへの伝播 ---------- */
+function waveAt(x, z) {
+  let h = 0;
+  for (const r of rings) { const d = Math.hypot(x - r.x, z - r.z) - WAVE_V * r.t; h += r.a * Math.exp(-r.t / SPLASH_TAU) * Math.exp(-(d * d) / 0.032); }
+  return h;
+}
+function surfaceH(x, z) {
+  let h = 0;
+  for (const r of rings) { const d0 = Math.hypot(x - r.x, z - r.z), d = d0 - WAVE_V * r.t; h -= r.a * 0.6 * Math.exp(-r.t / SPLASH_TAU) * Math.cos(d * 14) * Math.exp(-(d * d) / 0.05); }
+  const rr = Math.hypot(x - DRAIN.x, z - DRAIN.z);
+  h += vortexS * VDIP(rr) * Math.min(1, W / 0.2);
+  return h;
+}
+
+/* ---------- 1ステップ ---------- */
+function stepSim(dt) {
+  simT += dt;
+  if (stroke && phase === 'PLAY' && plugSt === 'in') lift += (liftTarget - lift) * (1 - Math.exp(-dt * 8));
+  else if (plugSt === 'in') lift *= Math.exp(-dt / LIFT_TAU);
+  if (pushed) lift = 0;
+  // 要素A（栓）→ 水位
+  let rate = 0;
+  if (plugSt === 'in') rate = RATE * lift;
+  else if (phase !== 'S_CLOG') rate = POP_RATE * Math.max(0, 1 - lodged / CLOG_N);
+  if (W > 0) {
+    W -= rate * dt;
+    if (plugSt === 'out' && phase !== 'S_CLOG') W = Math.max(W, 0.015);
+    if (W <= EMPTY_LV) { W = 0; log('last_drop'); sfx.slurp(); }
+  }
+  const vt = W < 0.01 ? 0 : (plugSt === 'out' && phase !== 'S_CLOG') ? 1 : clamp(lift * 1.15, 0, 1);
+  vortexS += (vt - vortexS) * (1 - Math.exp(-dt * 4));
+  const st = W >= STAGE_LV[0] ? 1 : W >= STAGE_LV[1] ? 2 : W >= STAGE_LV[2] ? 3 : 4;
+  if (st !== stageIdx) { stageIdx = st; log(STAGE_ID[st]); sfx.plip(st); }
+  for (let i = rings.length - 1; i >= 0; i--) { rings[i].t += dt; if (rings[i].t > 6) rings.splice(i, 1); }
+  updateBathers(dt);
+  updateDucks(dt);
+  if (phase === 'PLAY' && W === 0 && bathers.every(b => b.st === 'dry' && b.t > 1.0)) enterEmpty();
+  if (phase !== 'PLAY') endT += dt;
+  updateParticles(dt);
+}
+
+function updateBathers(dt) {
+  for (const b of bathers) {
+    b.t += dt;
+    if (phase === 'PLAY' && awake(b)) {
+      b.sus = Math.max(0, b.sus - SUS_DECAY * dt);
+      if (b.sus >= 1) { enterCaught(b); continue; }
+    }
+    switch (b.st) {
+      case 'soak': {
+        b.tgt = POSE.bench;
+        if (phase !== 'PLAY') break;
+        const wv = waveAt(b.pos.x, b.pos.z), weff = W - wv;
+        if (weff < b.def.slide) {                              // 要素B：水面が腰より下 → 座り込む
+          b.st = 'slide'; b.t = 0; b.cause = wv > 0.004 && W >= b.def.slide ? 'wave' : 'level';
+          b.from.copy(b.pos); b.to.copy(floorPos(b));
+          log('slide', { who: b.idx, cause: b.cause }); sfx.zuru();
+        }
+        break;
+      }
+      case 'slide': {
+        const u = Math.min(1, b.t / 0.9);
+        b.pos.lerpVectors(b.from, b.to, smooth(u)); b.pos.y = lerp(b.from.y, b.to.y, smooth(u)) + Math.sin(Math.PI * u) * 0.07;
+        b.tgt = u < 0.7 ? POSE.slide : POSE.floor;
+        if (u >= 1) {                                          // 要素C：着地 → 波と押しのけ（湯が上がる）
+          b.st = 'floor'; b.t = 0;
+          rings.push({ x: b.pos.x, z: b.pos.z + 0.1, t: 0, a: SPLASH_A });
+          if (W > 0.05) W += DISPLACE;
+          spawnDrops(b.pos.x, W, b.pos.z + 0.15, 16, 1.1); sfx.splash(0.7);
+          log('land', { who: b.idx });
+        }
+        break;
+      }
+      case 'floor':
+        b.tgt = POSE.floor;
+        if (phase === 'PLAY' && W < DRY_LV) { b.wait += dt; if (b.wait > b.idx * 0.3) { b.st = 'dry'; b.t = 0; log('dry', { who: b.idx }); sfx.plip(5 + b.idx); } }
+        break;
+      case 'dry':
+        b.tgt = POSE.dry; b.slip = Math.min(1, b.slip + dt * 0.5);
+        break;
+      case 'stand':
+        b.tgt = POSE.stand;
+        if (b.t > 0.9) { b.st = 'walk'; b.t = 0; b.to.set(DRAIN.x + (b.pos.x < 0 ? -0.34 : 0.34), 0, DRAIN.z - 0.12); }
+        break;
+      case 'walk': {
+        b.tgt = POSE.stand;
+        const dx = b.to.x - b.pos.x, dz = b.to.z - b.pos.z, d = Math.hypot(dx, dz);
+        const sp = Math.min(d, 0.75 * dt);
+        if (d > 1e-4) { b.pos.x += dx / d * sp; b.pos.z += dz / d * sp; b.yaw = Math.atan2(dx, dz); }
+        b.pos.y = Math.max(0, b.pos.y - dt * 0.6);
+        if (d < 0.02 && b.pos.y <= 0) { b.st = 'push'; b.t = 0; }
+        break;
+      }
+      case 'push':
+        b.tgt = POSE.push; b.yaw = Math.atan2(DRAIN.x - b.pos.x, DRAIN.z - b.pos.z);
+        if (!pushed && b.t > 0.55) { pushed = true; lift = 0; sfx.kyu(); log('plug_back', { who: b.idx }); }
+        if (b.t > 1.2) { b.st = 'glare'; b.t = 0; }
+        break;
+      case 'glare':
+        b.tgt = POSE.stand; b.yaw = 0;
+        break;
+    }
+  }
+}
+
+function updateDucks(dt) {
+  for (const d of ducks) {
+    if (d.st === 'lodged') { const a = d.k * 2.1; d.x = DRAIN.x + Math.cos(a) * 0.02; d.z = DRAIN.z + Math.sin(a) * 0.02; d.y = 0.035 + d.k * 0.055; continue; }
+    const floating = W > 0.07;
+    const ty = floating ? W + 0.012 : 0.05;
+    d.y += (ty - d.y) * (1 - Math.exp(-dt * 6));
+    const rx = d.x - DRAIN.x, rz = d.z - DRAIN.z, r = Math.hypot(rx, rz) || 1e-4;
+    if (d.st === 'suck' && phase !== 'S_CLOG') {               // 抜けた栓の渦 → アヒル → 排水口
+      d.vx = (-rx / r) * DUCK_PULL + (-rz / r) * 0.7; d.vz = (-rz / r) * DUCK_PULL + (rx / r) * 0.7;
+      if (r < 0.07) { d.st = 'lodged'; d.k = lodged++; sfx.squeak(1); log('lodge', { k: d.k }); if (lodged >= CLOG_N) enterClog(); continue; }
+    } else if (floating) {
+      const sw = vortexS * 0.35 / (r + 0.3);
+      d.vx += ((-rz / r) * sw + (d.home[0] - d.x) * 0.25) * dt * 3; d.vz += ((rx / r) * sw + (d.home[1] - d.z) * 0.25) * dt * 3;
+      for (const q of rings) { const qx = d.x - q.x, qz = d.z - q.z, qd = Math.hypot(qx, qz) || 1e-4, e = qd - WAVE_V * q.t; if (Math.abs(e) < 0.25) { const f = q.a * Math.exp(-q.t / SPLASH_TAU) * 10 * dt; d.vx += qx / qd * f; d.vz += qz / qd * f; } }
+      if (r < 0.28) { d.vx += rx / r * dt * 1.5; d.vz += rz / r * dt * 1.5; }
+      d.vx *= Math.exp(-dt * 1.5); d.vz *= Math.exp(-dt * 1.5);
+    } else { d.vx *= Math.exp(-dt * 8); d.vz *= Math.exp(-dt * 8); }
+    d.x = clamp(d.x + d.vx * dt, TUB.x0 + 0.1, TUB.x1 - 0.1);
+    d.z = clamp(d.z + d.vz * dt, (W < BENCH.top + 0.05 || d.st === 'suck') ? -0.3 : -0.62, TUB.z1 - 0.1);
+    if (Math.hypot(d.vx, d.vz) > 0.02) d.yaw = Math.atan2(-d.vz, d.vx);
+  }
+}
+
+/* ---------- 泡・しぶき ---------- */
+function burstBubbles(n, s) {
+  for (let i = 0; i < n && bubbles.length < BUB_N; i++) bubbles.push({ a: Math.random() * 6.28, r: 0.02 + Math.random() * 0.12, y: 0.02, vy: 0.25 + Math.random() * 0.5 * s, sz: 0.007 + Math.random() * 0.016 * s, life: 2 });
+}
+function spawnDrops(x, y, z, n, spd) {
+  for (let i = 0; i < n && drops.length < DROP_N; i++) {
+    const a = Math.random() * 6.28, h = 0.4 + Math.random() * 0.6;
+    drops.push({ x, y: y + 0.02, z, vx: Math.cos(a) * spd * 0.5 * Math.random(), vy: spd * h * 1.6, vz: Math.sin(a) * spd * 0.5 * Math.random(), sz: 0.008 + Math.random() * 0.012, life: 1.5 });
+  }
+}
+function updateParticles(dt) {
+  if (vortexS > 0.25 && W > 0.03 && Math.random() < vortexS * dt * 14) burstBubbles(1, vortexS);
+  for (let i = bubbles.length - 1; i >= 0; i--) { const b = bubbles[i]; b.y += b.vy * dt; b.a += dt * (2 + 5 * vortexS); b.life -= dt; if (b.y > W - 0.005 || b.life < 0) bubbles.splice(i, 1); }
+  for (let i = drops.length - 1; i >= 0; i--) { const d = drops[i]; d.vy -= 9.8 * dt; d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt; d.life -= dt; if ((d.vy < 0 && d.y < Math.max(W, 0)) || d.life < 0) drops.splice(i, 1); }
+}
+
+/* ---------- 鎖 ---------- */
+const _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _s3 = new V3(), _p3 = new V3(), _t3 = new V3(), _a3 = new V3(), _b3 = new V3(), _c3 = new V3();
+const X_AXIS = new V3(1, 0, 0);
+const PLUG_REST = new V3(0.26, H + 0.06, TUB.z1 + OUT / 2);
+function bez(a, c, b, n, out) { for (let i = 0; i <= n; i++) { const u = i / n, k = 1 - u; out.push(new V3(k * k * a.x + 2 * k * u * c.x + u * u * b.x, k * k * a.y + 2 * k * u * c.y + u * u * b.y, k * k * a.z + 2 * k * u * c.z + u * u * b.z)); } }
+function chainPath(t) {
+  const pts = [], P0 = plugPos.clone().add(new V3(0, 0.075, 0));
+  const jig = chainJiggle * Math.sin(t * 30) * 0.03;
+  const hang = 0.08 + (plugSt === 'in' ? lift * 0.32 : 0.05);
+  const endP = new V3(jig, H + 0.03 - hang, TUB.z1 + OUT + 0.035);
+  if (phase === 'S_CAUGHT' && pushed && noticer >= 0) {
+    bathers[noticer].arms[1].hand.getWorldPosition(_a3);
+    bez(P0, new V3((P0.x + _a3.x) / 2, Math.max(0, Math.min(P0.y, _a3.y) - 0.15), (P0.z + _a3.z) / 2), _a3, 24, pts);
+    return { pts, endP: _a3.clone() };
+  }
+  if (plugSt === 'out') { bez(P0, new V3((P0.x + endP.x) / 2, H + 0.02, (P0.z + endP.z) / 2 + 0.05), endP, 16, pts); return { pts, endP }; }
+  const rimIn = new V3(0, H + 0.066, TUB.z1 - 0.005), rimOut = new V3(0, H + 0.066, TUB.z1 + OUT + 0.02);
+  const tension = clamp(lift * 1.7, 0, 1);
+  const slack = new V3(P0.x, 0.01, lerp(P0.z, rimIn.z, 0.75)), mid = P0.clone().lerp(rimIn, 0.5);
+  bez(P0, slack.lerp(mid, tension), rimIn, 30, pts);
+  pts.push(rimOut);
+  bez(rimOut, new V3(jig * 0.5, rimOut.y - 0.01, rimOut.z + 0.02), endP, 8, pts);
+  return { pts, endP };
+}
+function updateChain(t) {
+  const { pts, endP } = chainPath(t);
+  let n = 0, carry = 0;
+  for (let i = 1; i < pts.length && n < LINK_N; i++) {
+    _a3.copy(pts[i - 1]); _b3.copy(pts[i]); const seg = _a3.distanceTo(_b3); if (seg < 1e-5) continue;
+    _t3.subVectors(_b3, _a3).normalize();
+    let s = carry;
+    while (s < seg && n < LINK_N) {
+      _p3.copy(_a3).addScaledVector(_t3, s);
+      _q.setFromUnitVectors(X_AXIS, _t3); if (n % 2) { _q2.setFromAxisAngle(X_AXIS, Math.PI / 2); _q.multiply(_q2); }
+      _m4.compose(_p3, _q, _s3.set(1.45, 1, 1)); chainMesh.setMatrixAt(n++, _m4);
+      s += 0.024;
+    }
+    carry = s - seg;
+  }
+  chainMesh.count = n; chainMesh.instanceMatrix.needsUpdate = true;
+  pullRing.position.copy(endP); pullRing.rotation.set(0, 0, 0); pullRing.visible = !(phase === 'S_CAUGHT' && pushed);
+  hintRing.position.copy(endP); hintRing.lookAt(camera.position);
+  hintMat.opacity = (phase === 'PLAY' && strokes === 0 && !stroke) ? 0.35 + 0.3 * Math.sin(t * 4) : 0;
+  hintRing.scale.setScalar(1 + 0.15 * Math.sin(t * 4));
+}
+
+/* ---------- 見た目の更新 ---------- */
+let bucketX = RESET_POS.x, bucketHop = 0;
+const _hp = new V3();
+function updateVisuals(dt, t) {
+  // 栓
+  if (plugSt === 'in') { plugPos.set(DRAIN.x, lift * 0.11, DRAIN.z); plugG.position.copy(plugPos); plugG.rotation.set(lift * 0.5 + Math.sin(t * 25) * 0.04 * Math.max(0, lift - 0.7), 0, 0); }
+  else {
+    plugT += dt; const u = Math.min(1, plugT / 0.6);
+    plugPos.set(lerp(DRAIN.x, PLUG_REST.x, u), lerp(0.1, PLUG_REST.y, u) + Math.sin(Math.PI * u) * 0.55, lerp(DRAIN.z, PLUG_REST.z, u));
+    plugG.position.copy(plugPos); plugG.rotation.set(u * Math.PI * 2.5, 0, u * Math.PI / 2);
+  }
+  chainJiggle = Math.max(0, chainJiggle - dt * 2);
+  updateChain(t);
+  // お湯
+  const show = W > 0.002;
+  surf.visible = vol.visible = show;
+  surf.position.y = W; vol.scale.y = Math.max(W, 0.001);
+  if (show) {
+    const p = surfGeo.attributes.position.array;
+    for (let i = 0; i < p.length; i += 3) {
+      const x = surfBase[i], z = surfBase[i + 2];
+      p[i + 1] = Math.max(-W + 0.004, surfaceH(x, z) + 0.004 * Math.sin(x * 3 + t * 1.3) * Math.cos(z * 4 - t * 0.9));
+    }
+    surfGeo.attributes.position.needsUpdate = true; surfGeo.computeVertexNormals();
+  }
+  surfMat.opacity = 0.3 + 0.14 * Math.min(1, W / 0.3);
+  vortexG.position.set(DRAIN.x, W, DRAIN.z); vortexG.scale.set(1, Math.max(0.001, vortexS * Math.min(1, W / 0.2)), 1);
+  vortexG.rotation.y -= dt * (2 + 7 * vortexS);
+  M.foam.opacity = 0.85 * vortexS * Math.min(1, W / 0.08);
+  for (const wb of wetBands) { wb.position.y = W; wb.scale.y = Math.max(0.001, W0 - W); }
+  M.wet.opacity = W0 - W > 0.005 ? 0.2 : 0;
+  // 湯気（お湯が減るほど消える）
+  const warmth = Math.pow(W / W0, 0.7);
+  steamMat.opacity = 0.15 * warmth;
+  for (let i = 0; i < STEAM_N; i++) { const s = steamSeed[i]; s.h += s.sp * dt; if (s.h > 1.7) s.h = 0; steamPos[i * 3] = s.x + Math.sin(t * 0.5 + s.ph) * 0.15; steamPos[i * 3 + 1] = W + s.h; steamPos[i * 3 + 2] = s.z; }
+  steamGeo.attributes.position.needsUpdate = true;
+  warm.intensity = 2 + 4 * warmth;
+  // 泡・しぶき
+  for (let i = 0; i < BUB_N; i++) {
+    if (i < bubbles.length) { const b = bubbles[i]; const rr = b.r * (1 - b.y / Math.max(W, 0.05) * 0.5); _m4.compose(_p3.set(DRAIN.x + Math.cos(b.a) * rr, b.y, DRAIN.z + Math.sin(b.a) * rr), _q.identity(), _s3.setScalar(b.sz)); }
+    else _m4.makeScale(0, 0, 0);
+    bubMesh.setMatrixAt(i, _m4);
+  }
+  bubMesh.instanceMatrix.needsUpdate = true;
+  for (let i = 0; i < DROP_N; i++) {
+    if (i < drops.length) { const d = drops[i]; _m4.compose(_p3.set(d.x, d.y, d.z), _q.identity(), _s3.setScalar(d.sz)); } else _m4.makeScale(0, 0, 0);
+    dropMesh.setMatrixAt(i, _m4);
+  }
+  dropMesh.instanceMatrix.needsUpdate = true;
+  // アヒル
+  for (const d of ducks) {
+    d.sq = Math.max(0, d.sq - dt * 3);
+    d.g.position.set(d.x, d.y + Math.sin(t * 2 + d.home[0] * 3) * 0.006 + d.sq * 0.08, d.z);
+    if (d.st === 'lodged') d.g.rotation.set(0.5 * (d.k ? -1 : 1), d.k * 1.7, 0.7 + d.sq * 0.4);
+    else { d.g.rotation.y = d.yaw; d.g.rotation.z = Math.sin(t * 1.7 + d.home[1] * 5) * 0.06; }
+  }
+  // 客
+  for (const b of bathers) updateBatherLook(b, dt, t);
+  // 桶（終わったら光って揺れる：タップで最初から）
+  const ended = phase !== 'PLAY';
+  bucketHop = Math.max(0, bucketHop - dt * 3);
+  resetBucket.position.set(lerp(resetBucket.position.x, ended ? bucketX : RESET_POS.x, 1 - Math.exp(-dt * 3)), RESET_POS.y + (ended ? 0.03 + 0.03 * Math.sin(t * 4) : 0) + bucketHop * 0.06, RESET_POS.z);
+  resetBucket.rotation.z = ended ? Math.sin(t * 3) * 0.08 : 0;
+  M.bucket.emissiveIntensity = ended && endT > 1.5 ? 0.25 + 0.2 * Math.sin(t * 4) : 0;
+}
+function updateBatherLook(b, dt, t) {
+  const kp = 1 - Math.exp(-dt * (b.st === 'slide' ? 10 : 5));
+  for (const k in b.tgt) b.cur[k] += (b.tgt[k] - b.cur[k]) * kp;
+  applyPose(b, b.cur);
+  b.root.position.copy(b.pos);
+  let dy = b.yaw - b.root.rotation.y; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); b.root.rotation.y += dy * (1 - Math.exp(-dt * 5));
+  const glare = phase === 'S_CAUGHT' && b.idx === noticer && (b.st === 'glare' || b.st === 'stand' || b.st === 'walk');
+  // 首：気づき度で排水口を見る／ばれたら他の客は怒った客を見る
+  let hy = Math.sin(t * 0.9 + b.idx * 1.7) * 0.12 * (b.st === 'soak' ? 1 : 0.4), hx = 0, hz = Math.sin(t * 1.2 + b.idx) * 0.05;
+  if (awake(b) && b.sus > 0.05) { const a = Math.atan2(DRAIN.x - b.pos.x, DRAIN.z - b.pos.z) - b.root.rotation.y; hy = lerp(hy, a, Math.min(1, b.sus * 1.4)); hx = b.sus * 0.35; }
+  if (phase === 'S_CAUGHT' && b.idx !== noticer) { const n = bathers[noticer]; hy = Math.atan2(n.pos.x - b.pos.x, n.pos.z - b.pos.z); hx = -0.1; }
+  if (glare) { hy = Math.sin(t * 7) * 0.25 * (b.st === 'glare' ? 1 : 0); hx = -0.05; }
+  if (b.st === 'dry') { hy = Math.sin(t * 0.35 + b.idx * 2) * 0.35; hz = 0.12 * Math.sin(b.idx + 1); hx = 0.05; }
+  b.sneeze = Math.max(0, b.sneeze - dt * 1.6);
+  hx += b.sneeze > 0.6 ? -0.25 : b.sneeze > 0 ? 0.35 * Math.sin(b.sneeze * Math.PI / 0.6) : 0;
+  b.headG.rotation.set(hx, hy, hz);
+  // 目：閉じ（くつろぎ）→ 開く（気づき）→ 半分（ぼんやり）
+  let open = b.sus > 0.25 ? Math.min(1, b.sus * 1.2) : 0;
+  if (b.st === 'dry') open = 0.45 * (Math.sin(t * 1.3 + b.idx * 2.1) > 0.97 ? 0.1 : 1);
+  if (phase === 'S_CAUGHT') open = 1;
+  for (const e of b.eyes) { e.scale.y = 0.16 + 0.84 * open; e.scale.x = 1.35 - 0.35 * open; }
+  b.smile.visible = !(glare || b.st === 'dry' || b.sus > 0.5 || phase === 'S_CAUGHT');
+  b.mouthO.visible = !b.smile.visible;
+  const puff = glare ? 1.7 : 1;
+  for (const c of b.cheeks) c.scale.set(puff, 0.7 * puff, 0.4 * puff);
+  cheekMat.color.setHex(0xff9aa4);
+  for (const br of b.brows) { const sd = br.position.x > 0 ? 1 : -1; br.rotation.z = Math.PI / 2 + (glare ? -sd * 0.5 : sd * 0.15 * b.sus); br.position.y = 0.064 * b.s + (b.sus > 0.3 && !glare ? 0.01 * b.s : 0); }
+  b.towel.rotation.z = b.slip * 0.4 * (b.idx % 2 ? 1 : -1); b.towel.position.x = b.slip * 0.03 * b.s * (b.idx % 2 ? 1 : -1);
+  if (glare && b.st === 'glare' && Math.random() < dt * 3) { b.face.getWorldPosition(_hp); spawnDrops(_hp.x, _hp.y + 0.12 * b.s, _hp.z, 1, 0.5); }
+}
+
+/* ---------- 音（WebAudio で合成。こわくない音だけ） ---------- */
+const sfx = (() => {
+  let ac = null, master = null, noiseBuf = null, trG = null, trF = null;
+  function init() {
+    if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+    try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { ac = null; return; }
+    master = ac.createGain(); master.gain.value = 0.55; master.connect(ac.destination);
+    noiseBuf = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate);
+    const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    const src = ac.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+    trF = ac.createBiquadFilter(); trF.type = 'bandpass'; trF.frequency.value = 900; trF.Q.value = 2.5;
+    trG = ac.createGain(); trG.gain.value = 0; src.connect(trF); trF.connect(trG); trG.connect(master); src.start();
+  }
+  function tone(f0, f1, dur, type = 'sine', vol = 0.2, delay = 0) {
+    if (!ac) return; const t = ac.currentTime + delay, o = ac.createOscillator(), g = ac.createGain();
+    o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(30, f1), t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + 0.02);
+  }
+  function noise(dur, f, q, vol, delay = 0) {
+    if (!ac) return; const t = ac.currentTime + delay, s = ac.createBufferSource(), fl = ac.createBiquadFilter(), g = ac.createGain();
+    s.buffer = noiseBuf; fl.type = 'bandpass'; fl.frequency.value = f; fl.Q.value = q;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    s.connect(fl); fl.connect(g); g.connect(master); s.start(t, Math.random()); s.stop(t + dur + 0.05);
+  }
+  return {
+    init,
+    trickle(level, t) { if (!ac) return; trG.gain.setTargetAtTime(Math.min(0.3, level * 0.3), ac.currentTime, 0.08); trF.frequency.setTargetAtTime(500 + level * 900 + Math.sin(t * 9) * 150, ac.currentTime, 0.05); },
+    gurgle(s) { const n = 5 + Math.round(s * 9); for (let i = 0; i < n; i++) tone(220 + Math.random() * 260, 90, 0.09 + s * 0.05, 'sine', 0.12 + 0.2 * s, i * (0.05 + Math.random() * 0.05)); },
+    pop() { tone(420, 1500, 0.1, 'sine', 0.3); noise(0.12, 1800, 1, 0.12); },
+    zuru() { tone(360, 200, 0.28, 'triangle', 0.09); },
+    splash(s) { noise(0.4, 1100, 0.8, 0.22 * s); },
+    squeak(s) { tone(1500, 2300, 0.11, 'square', 0.04 * s); tone(2200, 1500, 0.1, 'square', 0.04 * s, 0.13); },
+    huh() { tone(330, 540, 0.2, 'triangle', 0.16); tone(540, 300, 0.3, 'triangle', 0.16, 0.32); },
+    kyu() { tone(950, 280, 0.14, 'sine', 0.22); },
+    chime(v = 1) { [784, 988, 1175, 1568].forEach((f, i) => tone(f, f * 0.999, 0.6, 'sine', 0.12 * v, i * 0.15)); },
+    plip(k) { tone(650 + k * 70, 380 + k * 50, 0.14, 'sine', 0.11); },
+    slurp() { tone(620, 140, 0.45, 'sine', 0.22); noise(0.35, 480, 2, 0.12); },
+    sneeze() { tone(700, 950, 0.09, 'triangle', 0.12); noise(0.2, 2800, 0.7, 0.16, 0.12); },
+  };
+})();
+
+/* ---------- カメラ（透視。水位・ドラッグ・タップで実際に動く） ---------- */
+const camPos = new V3(0, 2.25, 2.55), camTgt = new V3(0, 0.2, -0.25), _cp = new V3(), _ct = new V3(), _hv = new V3();
+function headPos(b, out) { return b.face.getWorldPosition(out); }
+function updateCamera(dt, t) {
+  const p = smooth(1 - W / W0);
+  _cp.set(0, lerp(2.25, 2.75, p), lerp(2.55, 2.2, p));
+  _ct.set(0, lerp(0.2, 0.0, p), lerp(-0.25, -0.4, p));
+  if (phase === 'PLAY') {
+    const lean = Math.min(1, vortexS) * 0.32;                       // 引いている間は排水口へのぞき込む
+    _cp.lerp(_hv.set(DRAIN.x, W + 0.95, DRAIN.z + 1.25), lean); _ct.lerp(_hv.set(DRAIN.x, W, DRAIN.z), lean * 1.2);
+    if (focusIdx >= 0) { const b = bathers[focusIdx]; headPos(b, _ct); _cp.set(_ct.x * 0.8, _ct.y + 0.22, _ct.z + 1.05); }
+  } else if (phase === 'S_EMPTY') {
+    const a = camYaw + Math.sin(t * 0.12) * 0.25, R = 3.1;
+    _ct.set(0, 0.12, -0.4); _cp.set(Math.sin(a) * R, 2.55, -0.4 + Math.cos(a) * R);
+  } else if (phase === 'S_CAUGHT') {
+    headPos(bathers[noticer], _hv); _ct.set(_hv.x, _hv.y - 0.15, _hv.z); _cp.set(_hv.x * 0.5, 1.95, 2.9);
+  } else if (phase === 'S_CLOG') { _ct.set(DRAIN.x, 0.05, DRAIN.z + 0.05); _cp.set(DRAIN.x + 0.3, 1.9, DRAIN.z + 2.25); }
+  const k = 1 - Math.exp(-dt * (focusIdx >= 0 ? 3 : 2.2));
+  camPos.lerp(_cp, k); camTgt.lerp(_ct, k);
+  camShake = Math.max(0, camShake - dt * 1.5);
+  camera.position.copy(camPos); camera.position.x += Math.sin(t * 40) * camShake * 0.05;
+  camera.lookAt(camTgt);
+}
+
+/* ---------- 入力（タップとドラッグだけ） ---------- */
+const ptr = { id: -1, x0: 0, y0: 0, x: 0, y: 0, t0: 0, L: 0, hist: [], drag: false };
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
+canvas.addEventListener('pointerdown', e => {
+  sfx.init();
+  if (ptr.id !== -1) return;
+  ptr.id = e.pointerId; try { canvas.setPointerCapture(e.pointerId); } catch (_) { }
+  ptr.x0 = ptr.x = e.clientX; ptr.y0 = ptr.y = e.clientY; ptr.t0 = e.timeStamp; ptr.L = 0; ptr.hist = [{ t: e.timeStamp, L: 0 }]; ptr.drag = false;
+});
+canvas.addEventListener('pointermove', e => {
+  if (e.pointerId !== ptr.id) return;
+  const dx = e.clientX - ptr.x, dy = e.clientY - ptr.y;
+  ptr.L += Math.hypot(dx, dy); ptr.x = e.clientX; ptr.y = e.clientY;
+  const now = e.timeStamp; ptr.hist.push({ t: now, L: ptr.L });
+  while (ptr.hist.length > 2 && now - ptr.hist[0].t > 200) ptr.hist.shift();
+  let h = ptr.hist[ptr.hist.length - 1];
+  for (const q of ptr.hist) if (now - q.t <= 90) { h = q; break; }
+  const dtw = now - h.t, v = dtw >= 30 ? (ptr.L - h.L) / (dtw / 1000) : 0;   // 速さ px/s（直近90ms）
+  if (!ptr.drag && ptr.L > 14) { ptr.drag = true; focusIdx = -1; strokeStart(); }
+  if (ptr.drag) strokeMove(ptr.L, v, dx);
+});
+function endPtr(e) {
+  if (e.pointerId !== ptr.id) return;
+  if (ptr.drag) strokeEnd(); else if (e.timeStamp - ptr.t0 < 450) onTap(e.clientX, e.clientY);
+  ptr.id = -1; ptr.drag = false;
+}
+canvas.addEventListener('pointerup', endPtr);
+canvas.addEventListener('pointercancel', endPtr);
+function onTap(cx, cy) {
+  const r = canvas.getBoundingClientRect();
+  ndc.set((cx - r.left) / r.width * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObjects([resetBucket, ...bathers.map(b => b.root), ...ducks.map(d => d.g)], true);
+  if (!hits.length) { focusIdx = -1; return; }
+  const o = hits[0].object;
+  if (o === resetBucket) { if (phase !== 'PLAY') { log('restart'); resetGame(); sfx.chime(0.5); } else { bucketHop = 1; sfx.plip(1); } return; }
+  if (o.userData.bather !== undefined) {
+    const b = bathers[o.userData.bather];
+    if (phase === 'PLAY') { focusIdx = focusIdx === b.idx ? -1 : b.idx; sfx.plip(2); }
+    else if (phase === 'S_EMPTY') { b.sneeze = 1; sfx.sneeze(); headPos(b, _hp); spawnDrops(_hp.x, _hp.y, _hp.z + 0.1, 4, 0.4); }
+    else if (phase === 'S_CAUGHT') { camShake = 0.2; sfx.huh(); }
+    else { b.sneeze = 0.5; sfx.plip(3); }
+    return;
+  }
+  for (const d of ducks) { let p = o; while (p && p !== d.g) p = p.parent; if (p === d.g) { d.sq = 1; sfx.squeak(1); return; } }
+}
+
+/* ---------- ループ ---------- */
+function onResize() { camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); }
+window.addEventListener('resize', onResize);
+let last = performance.now(), acc = 0, prevPhase = 'PLAY', skipDraw = false;
+function frame(now) {
+  requestAnimationFrame(frame);
+  const fdt = Math.min(0.1, (now - last) / 1000); last = now;
+  acc += fdt; let n = 0;
+  while (acc >= DT && n < 10) { stepSim(DT); acc -= DT; n++; }
+  if (n >= 10) acc = 0;
+  if (phase !== prevPhase) { if (phase !== 'PLAY') { updateCamera(0, now / 1000); bucketX = clamp(_ct.x - 0.55, TUB.x0 + 0.2, TUB.x1 - 0.2); } prevPhase = phase; }
+  updateCamera(fdt, now / 1000);
+  updateVisuals(fdt, now / 1000);
+  sfx.trickle(phase === 'PLAY' || plugSt === 'out' ? vortexS * Math.min(1, W / 0.05) : 0, now / 1000);
+  if (!skipDraw) renderer.render(scene, camera);
+}
+resetGame();
+requestAnimationFrame(frame);
+
+/* ---------- 検証用（画面には何も出さない） ---------- */
+// 1回のドラッグの分岐式そのもの（strokeMove と同じ条件式）
+function classifyStroke(L, vPeak, anyAwake = true) {
+  if (vPeak >= V_LOUD && anyAwake) return 'LOUD→S_CAUGHT';
+  if (L >= L_POP) return 'POP→S_CLOG';
+  if (vPeak >= V_WARN) return 'WARN(sus+' + (SUS_GAIN * (vPeak - V_WARN) / (V_LOUD - V_WARN)).toFixed(2) + '×近さ)';
+  return 'LIFT(' + Math.min(LIFT_CAP, L / L_POP).toFixed(2) + ')→水位↓';
+}
+function verifyBranches() {
+  const cases = [
+    { L: 160, v: 500, want: 'LIFT' }, { L: 1000, v: 800, want: 'POP→S_CLOG' }, { L: 300, v: 3000, want: 'LOUD→S_CAUGHT' },
+  ];
+  return cases.map(c => { const got = classifyStroke(c.L, c.v); return { ...c, got, ok: got.startsWith(c.want) }; });
+}
+window.__c87 = {
+  get phase() { return phase; }, get W() { return W; }, get stage() { return STAGE_ID[stageIdx]; }, get lift() { return lift; },
+  get plugSt() { return plugSt; }, get lodged() { return lodged; }, get strokes() { return strokes; }, get history() { return history; },
+  get lastOutcome() { return lastOutcome; }, get pushed() { return pushed; }, get focus() { return focusIdx; },
+  get bathers() { return bathers.map(b => ({ st: b.st, sus: +b.sus.toFixed(2), cause: b.cause, p: [b.pos.x, b.pos.y, b.pos.z].map(v => +v.toFixed(2)) })); },
+  get ducks() { return ducks.map(d => ({ st: d.st, p: [d.x, d.y, d.z].map(v => +v.toFixed(2)) })); },
+  get cam() { return { pos: camera.position.toArray().map(v => +v.toFixed(2)), tgt: camTgt.toArray().map(v => +v.toFixed(2)) }; },
+  project(x, y, z) { const v = new V3(x, y, z).project(camera); const r = canvas.getBoundingClientRect(); return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height }; },
+  bucketScreen() { return this.project(resetBucket.position.x, resetBucket.position.y + 0.06, resetBucket.position.z); },
+  batherScreen(i) { headPos(bathers[i], _hv); return this.project(_hv.x, _hv.y, _hv.z); },
+  duckScreen(i) { const d = ducks[i]; return this.project(d.x, d.y + 0.04, d.z); },
+  classifyStroke, verifyBranches,
+  noDraw(f) { skipDraw = !!f; },   // ヘッドレス検証でポインタの実時間を正しく測るため、描画だけを止める
+  lowRes(r) { renderer.setPixelRatio(r); renderer.setSize(window.innerWidth, window.innerHeight); },   // ヘッドレス検証を実時間で回すための描画解像度だけの切替
+};
+
+/* =====================================================================
+   TRACE（具体的入力値 → 発火条件式 → 到達状態ID → 構造変化）
+   ---------------------------------------------------------------------
+   入力変数：L = 1回のドラッグの道のり(px)、v = 直近90msの速さ(px/s)、vPeak = 1回の最大の速さ
+   ドラッグ中 strokeMove()：
+     v ≥ 2200 ∧ 起きている客あり        → loudGurgle → S_CAUGHT
+     L ≥ 900                            → popPlug    → (アヒル吸い込み) lodged ≥ 2 → S_CLOG
+     それ以外                            → 栓の開き lift = min(0.92, L/900)、水位 -= 0.25·lift·dt
+   離したとき strokeEnd()：lift = max(lift, 0.2)（ドラッグすれば必ず少し減る）
+     1300 ≤ vPeak < 2200 → 気づき度 sus += 0.6·(vPeak-1300)/900·近さ（近さ0.5〜1.0）、sus ≥ 1 → S_CAUGHT
+   連鎖（状態伝播）：栓lift → 水位W → 客i「W - 波(i) < 腰の水位i」で段から底へ座り込む
+     → 着地で波（深さ6cm・毎秒1.3m）＋押しのけ（W+8mm）→ 波が隣の客jに届き j も座り込む
+   段階：ST1_KATA(W≥0.55) → ST2_MUNE(≥0.40) → ST3_KOSHI(≥0.18) → ST4_SOKO
+   目標：W = 0 ∧ 5人とも dry → S_EMPTY
+   検証：ヘッドレス Chromium 1194×834、本物のポインタ操作で実測（描画のみ停止して実時間で計測）
+   (1) 最小 L=200, vPeak≈430〜470 を20回 : v<1300 ∧ L<900 → 毎回 lift=0.20、W 0.70→0
+       → slide: 0(level)→1(wave)→2(wave)→3(wave)→4(level)、dry 5人 → S_EMPTY（t=33.6s）
+       構造：お湯の面と体積が消え、渦が止まり、5人が乾いた底でぼんやり座る。次の操作＝客タップでくしゃみ・ドラッグでカメラ回転・桶タップでもう一度
+   (2) 中央 L=1000, vPeak=478 : L=909 ≥ 900 → pop → アヒル2羽 lodged → S_CLOG（W=0.423で止まる）
+       構造：栓が縁に飛び出して転がり、アヒル2羽が排水口に詰まり渦が消える。お湯は途中で止まり客は気づかない。次の操作＝アヒルタップで鳴く・桶タップ（ドラッグは鎖が揺れるだけ）
+   (3) 最大 v=2900（L=96の時点） : 2900 ≥ 2200 → loud → 一番近い客(子ども)が立つ → S_CAUGHT（W=0.700のまま）
+       構造：客が立ち上がり排水口まで歩いて栓を戻し（plug_back t=3.19s）、鎖を手に持つ。ほか4人は目を開けてそちらを見る。次の操作＝桶タップだけ（ドラッグは画面が揺れて効かない）
+   (補) 警告帯 v≈1900 を6回 : 1回ごとに sus +0.1〜0.29、最大0.74（減衰あり）→ まだ PLAY（目が開き首が排水口を向く）
+   自己監査（納品前レビュー）：1回
+   ===================================================================== */
+</script>
+</body>
+</html>
