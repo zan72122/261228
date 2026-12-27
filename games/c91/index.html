@@ -1,0 +1,1361 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>c91 ねこの ひなた</title>
+<style>
+  html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#8fd0ff;
+    touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;
+    -webkit-tap-highlight-color:transparent;overscroll-behavior:none}
+  canvas{display:block;width:100%;height:100%;touch-action:none;outline:none}
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+
+/* =====================================================================
+   c91「ねこの ひなた」
+   核：たった1匹の快眠のために街中から昼を奪い尽くしたのに、集め終えた途端、
+       当の猫が暑がって日陰へ去ってしまう。
+   入力：指を置いた座標（どの日なたを剥がすか）と、指を離した横位置 u（どこへ運んだか）
+   ===================================================================== */
+
+/* ---------- 定数（物量の数値指定） ---------- */
+const DEG = Math.PI / 180;
+const V3 = THREE.Vector3;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+const easeOut = t => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+const easeIn = t => { t = clamp(t, 0, 1); return t * t; };
+const damp = (a, b, k, dt) => lerp(a, b, 1 - Math.exp(-k * dt));
+
+const N_PATCH = 4;                                         // 街の日なた：全4枚
+const PATCH_T = 0.05;                                      // 日なたの厚さ 5cm
+const SPOTS = [                                            // 4枚の寸法（幅×奥行 m）と貼り付き場所
+  { key: 'balcony', w: 1.6, d: 1.0, pos: [-2.4, 3.135, 0.05], rot: [0, 0.04, 0] },          // 隣家のベランダ
+  { key: 'laundry', w: 1.4, d: 1.2, pos: [-6.9, 1.80, -1.93], rot: [Math.PI / 2, 0, 0] },   // 洗濯物（シーツに縦に貼り付く）
+  { key: 'lawn',    w: 2.8, d: 2.0, pos: [-12.9, 0.155, -4.4], rot: [0, 0.22, 0] },         // 公園の芝生
+  { key: 'pool',    w: 2.0, d: 1.4, pos: [-3.7, 0.265, 6.9], rot: [0, -0.08, 0] },          // 屋外プール
+];
+const FLOOR_Y = 0.52;                                      // 猫の家の床
+const HOUSE = { x0: 0.9, x1: 7.5, z0: 0.8, z1: 5.1, top: 3.8, cx: 5.6 };   // 家 6.6m×4.3m、廊下は x5.6〜7.5（幅1.9m）
+const BENCH = { x0: 1.2, x1: 4.4, z0: 1.0, z1: 2.3, top: 1.25 };           // 窓辺のベンチ 3.2m×1.3m・高さ73cm
+const CUSH = { x: 2.75, z: 1.66, rx: 1.12, rz: 0.62, h: 0.12 };              // 猫の座布団
+const CUSH_TOP = BENCH.top + CUSH.h;                       // 1.37m
+const LAYER = { w: 1.9, d: 1.0, h: 0.16, grow: 0.07 };     // 重なった昼1枚＝1.9m×1.0m×厚さ16cm、1枚ごとに7%ずつ大きく
+const HALL_SPOT = new V3(6.55, FLOOR_Y, 2.05);             // 廊下の奥の日陰（猫が丸まる場所）
+const DOOR_PT = new V3(HOUSE.cx - 0.45, FLOOR_Y, 3.15);    // 廊下の入口（ここで日陰かどうかを見る）
+const HOP_PT = new V3(3.55, FLOOR_Y, 3.05);                // ベンチから飛び降りる先
+const SPRAWL_PT = new V3(3.95, FLOOR_Y, 3.55);             // 日陰が無いとき伸びる場所（ラグの上）
+const DRAG_Y = 2.4, DRAG_MIN_D = 7.5, DRAG_MAX_D = 34;     // 運ぶ高さ 2.4m・カメラから 7.5〜34m
+const DRAG_START_PX = 8;                                   // 8px 動いたらドラッグ（＝必ず1枚剥がれる）
+const PEEL_T = 0.28, BLEND_T = 0.22, FLY_T = 0.5, FALL_T = 0.85, RETURN_T = 1.0;
+const CORE_FREEZE = 1.5;                                   // 核の静止 1.5秒
+const HOT_PAUSE = 0.6;                                     // 日陰が無い場合の一拍 0.6秒
+const CAT_S = 1.8, CAT_V = 1.25;                           // 猫の大きさ（体長約1.8m）・歩く速さ 1.15m/s
+const PILE_LIGHT = [0, 7, 14, 22, 32];                     // 窓辺の明るさ（cd）：重なった枚数ごと
+const HALO_R = [0.001, 0.95, 1.3, 1.65, 2.05];             // 「凝縮された昼」の泡の半径 m
+const ZONE_MARGIN = 0.08;                                  // 猫ゾーンは家の左端よりさらに画面幅8%ぶん左まで
+const HFOV = 64 * DEG;                                     // 横の画角は機種によらず64°
+const DT_MAX = /[?&]fast/.test(location.search) ? 0.15 : 1 / 20;   // ?fast は検証用（ソフトウェア描画で時間が遅れないよう1フレームの上限を広げる）
+
+/* ---------- レンダラ・シーン ---------- */
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const canvas = renderer.domElement;
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xcdeeff, 40, 120);
+const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.1, 400);
+const CAM0 = new V3(2.8, 6.1, 14.5), TGT0 = new V3(-0.3, 1.45, -1.0);
+camera.position.copy(CAM0); camera.lookAt(TGT0);
+
+(function makeEnv() {
+  const es = new THREE.Scene();
+  const g = new THREE.SphereGeometry(20, 32, 16);
+  const pos = g.attributes.position, col = [];
+  const top = new THREE.Color(0.85, 0.93, 1.0), hor = new THREE.Color(0.95, 0.93, 0.86), bot = new THREE.Color(0.35, 0.42, 0.32), c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i) / 20;
+    if (y >= 0) c.copy(hor).lerp(top, Math.pow(y, 0.7)); else c.copy(hor).lerp(bot, Math.min(1, -y * 3));
+    col.push(c.r, c.g, c.b);
+  }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  es.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+  const p = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 4, 3.6), side: THREE.DoubleSide }));
+  p.position.set(0, 12, 4); p.lookAt(0, 0, 0); es.add(p);
+  const pm = new THREE.PMREMGenerator(renderer);
+  scene.environment = pm.fromScene(es, 0.04).texture;
+  pm.dispose();
+})();
+
+const hemi = new THREE.HemisphereLight(0xdff1ff, 0x6f8a5a, 0.9);
+scene.add(hemi);
+const sunL = new THREE.DirectionalLight(0xfff3dc, 3.0);
+sunL.position.set(8, 16, 10);
+sunL.target.position.set(-3, 0, -2);
+sunL.castShadow = true;
+sunL.shadow.mapSize.set(2048, 2048);
+Object.assign(sunL.shadow.camera, { left: -20, right: 20, top: 17, bottom: -17, near: 1, far: 70 });
+sunL.shadow.camera.updateProjectionMatrix();
+sunL.shadow.bias = -0.0005; sunL.shadow.normalBias = 0.03;
+scene.add(sunL); scene.add(sunL.target);
+
+/* ---------- テクスチャ ---------- */
+function mulberry32(a) { return function () { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+const rnd = mulberry32(91);
+function canvasTex(w, h, draw, rep) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  if (rep) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep[0], rep[1]); }
+  return t;
+}
+const texGrass = canvasTex(256, 256, (g, w, h) => {
+  g.fillStyle = '#8cc46a'; g.fillRect(0, 0, w, h);
+  const r = mulberry32(5);
+  for (let i = 0; i < 1600; i++) { const k = 0.85 + r() * 0.3; g.fillStyle = `rgba(${(110 * k) | 0},${(175 * k) | 0},${(85 * k) | 0},0.55)`; g.fillRect(r() * w, r() * h, 2, 5); }
+}, [18, 16]);
+const texLawn = canvasTex(256, 256, (g, w, h) => {
+  g.fillStyle = '#79c25c'; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 8; i++) { g.fillStyle = i % 2 ? 'rgba(255,255,255,0.06)' : 'rgba(0,40,0,0.05)'; g.fillRect(i * 32, 0, 32, h); }
+  const r = mulberry32(8);
+  for (let i = 0; i < 900; i++) { g.fillStyle = 'rgba(60,130,50,0.45)'; g.fillRect(r() * w, r() * h, 2, 4); }
+}, [3, 2]);
+const texWood = canvasTex(512, 256, (g, w, h) => {
+  const r = mulberry32(13);
+  for (let i = 0; i < 8; i++) {
+    const k = 0.9 + r() * 0.16; g.fillStyle = `rgb(${(214 * k) | 0},${(160 * k) | 0},${(108 * k) | 0})`; g.fillRect(0, i * 32, w, 32);
+    g.fillStyle = 'rgba(90,55,30,0.35)'; g.fillRect(0, i * 32, w, 2);
+    g.fillRect(((i * 137) % 400) + 40, i * 32, 2, 32);
+  }
+}, [3, 2]);
+const texTile = canvasTex(256, 256, (g, w, h) => {
+  g.fillStyle = '#c9d3d8'; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { g.fillStyle = (i + j) % 2 ? '#f2f5f4' : '#e9eeee'; g.fillRect(i * 64 + 2, j * 64 + 2, 60, 60); }
+}, [4, 3]);
+const texFur = canvasTex(512, 256, (g, w, h) => {
+  g.fillStyle = '#f0902e'; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#c8621c';
+  for (let i = 0; i < 16; i++) {
+    const x = i * w / 16 + 6;
+    g.beginPath(); g.moveTo(x, 0); g.bezierCurveTo(x + 10, 40, x - 8, 80, x + 3, 118); g.lineTo(x + 11, 118); g.bezierCurveTo(x + 2, 80, x + 18, 40, x + 15, 0); g.fill();
+  }
+  const grd = g.createLinearGradient(0, 120, 0, 256); grd.addColorStop(0, 'rgba(255,244,228,0)'); grd.addColorStop(0.55, 'rgba(255,244,228,0.95)'); grd.addColorStop(1, 'rgba(255,244,228,1)');
+  g.fillStyle = grd; g.fillRect(0, 110, w, 146);
+});
+const texCush = canvasTex(256, 256, (g, w, h) => {
+  g.fillStyle = '#6fa8d8'; g.fillRect(0, 0, w, h);
+  g.fillStyle = 'rgba(255,255,255,0.55)';
+  for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) { g.beginPath(); g.arc(i * 32 + 16, j * 32 + 16, 5, 0, Math.PI * 2); g.fill(); }
+});
+
+/* ---------- 材質（PBR） ---------- */
+const std = (color, rough = 0.8, metal = 0, extra = {}) => new THREE.MeshStandardMaterial(Object.assign({ color, roughness: rough, metalness: metal }, extra));
+const M = {
+  grass: std(0xffffff, 0.95, 0, { map: texGrass }),
+  lawn: std(0xffffff, 0.92, 0, { map: texLawn }),
+  asphalt: std(0x737985, 0.9),
+  walk: std(0xd9d1c3, 0.85),
+  line: std(0xf4f1e6, 0.7),
+  wood: std(0xffffff, 0.6, 0, { map: texWood }),
+  woodDark: std(0x9a7a6a, 0.7),
+  hallFloor: std(0x6f6276, 0.7),
+  hallWall: std(0x8a84a2, 0.9),
+  cream: std(0xf6ead2, 0.85),
+  stone: std(0xbdb6aa, 0.9),
+  frame: std(0xffffff, 0.5),
+  glass: new THREE.MeshPhysicalMaterial({ color: 0xcfe8ff, roughness: 0.05, metalness: 0, transparent: true, opacity: 0.18, depthWrite: false }),
+  curtain: std(0xf7b8c4, 0.9),
+  cushion: std(0xffffff, 0.9, 0, { map: texCush, emissive: 0xffd36a, emissiveIntensity: 0 }),
+  rug: std(0xd98aa6, 0.95),
+  pot: std(0xd9774a, 0.7),
+  leaf: std(0x5fae5a, 0.8, 0, { flatShading: true }),
+  leaf2: std(0x4f9e54, 0.8, 0, { flatShading: true }),
+  trunk: std(0x8a5d3b, 0.9),
+  metal: std(0x5d6b6a, 0.45, 0.6),
+  pole: std(0xc9c9c2, 0.5, 0.4),
+  sheet: std(0xfbfbf6, 0.9, 0, { side: THREE.DoubleSide }),
+  towel: std(0x8fd3c8, 0.9, 0, { side: THREE.DoubleSide }),
+  shirt: std(0xffd36e, 0.9, 0, { side: THREE.DoubleSide }),
+  rope: std(0xeeeeee, 0.6),
+  water: std(0x46bfe6, 0.06, 0.05, { transparent: true, opacity: 0.88, emissive: 0x2ad0ff, emissiveIntensity: 0 }),
+  poolTile: std(0x9fe0f0, 0.3),
+  rail: std(0xffffff, 0.35, 0.3),
+  door: std(0x7a5640, 0.6),
+  knob: std(0xe8c46a, 0.3, 0.9),
+  bench: std(0xb07a4c, 0.7),
+};
+const WALLS = [0xf4e3c6, 0xcfe3f0, 0xf6cfc4, 0xd9ecc8, 0xe8d8f2, 0xfff0b8];
+const ROOFS = [0xd46a5a, 0x5a7fb0, 0x7a6a9a, 0x4f8f78, 0xc9804a];
+const winMats = [1, 2, 3, 4].map(k => std(0x55627a, 0.25, 0.3, { emissive: 0xffd27a, emissiveIntensity: 0 }));   // しきい値1〜4の窓
+const lampBulbOff = 0x8a8a80;
+
+/* ---------- 置き場ユーティリティ ---------- */
+const landables = [];                 // 落ちた日なたが着地できる面
+function add(mesh, parent = scene, cast = true, recv = true) { mesh.castShadow = cast; mesh.receiveShadow = recv; parent.add(mesh); return mesh; }
+function box(w, h, d, mat, x, y, z, opt = {}) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y, z);
+  if (opt.ry) m.rotation.y = opt.ry;
+  add(m, opt.parent || scene, opt.cast !== false, true);
+  if (opt.land) landables.push(m);
+  return m;
+}
+function cyl(rt, rb, h, mat, x, y, z, seg = 16, opt = {}) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat);
+  m.position.set(x, y, z);
+  add(m, opt.parent || scene, opt.cast !== false, true);
+  return m;
+}
+function sph(r, mat, x, y, z, opt = {}) {
+  const m = new THREE.Mesh(opt.ico ? new THREE.IcosahedronGeometry(r, 1) : new THREE.SphereGeometry(r, 20, 14), mat);
+  m.position.set(x, y, z);
+  add(m, opt.parent || scene, opt.cast !== false, true);
+  return m;
+}
+function prismGeo(w, h, d) {           // 三角屋根：幅w・高さh・奥行d、底面中心が原点
+  const s = new THREE.Shape(); s.moveTo(-w / 2, 0); s.lineTo(w / 2, 0); s.lineTo(0, h); s.closePath();
+  const g = new THREE.ExtrudeGeometry(s, { depth: d, bevelEnabled: false }); g.translate(0, 0, -d / 2); return g;
+}
+
+/* ---------- 地面・道 ---------- */
+{
+  const g = new THREE.Mesh(new THREE.PlaneGeometry(110, 90), M.grass);
+  g.rotation.x = -Math.PI / 2; g.position.set(-4, 0, -12);
+  add(g, scene, false, true); landables.push(g);
+  box(25.4, 0.04, 1.8, M.asphalt, -12.1, 0.02, 3.5, { land: true, cast: false });              // 道路
+  for (let x = -23; x < 0; x += 2.2) box(1.0, 0.012, 0.12, M.line, x, 0.045, 3.5, { cast: false });
+  box(25.4, 0.08, 0.6, M.walk, -12.1, 0.04, 2.3, { land: true, cast: false });                 // 歩道（奥）
+  box(25.4, 0.08, 0.6, M.walk, -12.1, 0.04, 4.7, { land: true, cast: false });                 // 歩道（手前）
+  box(1.4, 0.04, 14, M.asphalt, -9.3, 0.021, -4.9, { land: true, cast: false });              // 奥へ向かう道
+  box(1.6, 0.04, 6.0, M.asphalt, 2.0, 0.021, -2.6, { land: true, cast: false });
+}
+
+/* ---------- 背景の家々（窓は暗転の段階ごとに点く） ---------- */
+function makeHouse(x, z, w, d, h, wall, roof, ry = 0, wins = 2, seed = 1) {
+  const grp = new THREE.Group(); grp.position.set(x, 0, z); grp.rotation.y = ry; scene.add(grp);
+  const body = add(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), std(wall, 0.85)), grp); body.position.y = h / 2; landables.push(body);
+  const rf = add(new THREE.Mesh(prismGeo(w + 0.5, Math.min(2.0, w * 0.42), d + 0.5), std(roof, 0.7)), grp); rf.position.y = h; landables.push(rf);
+  const r = mulberry32(seed);
+  const floors = Math.max(1, Math.round(h / 2.4));
+  for (let f = 0; f < floors; f++) for (let i = 0; i < wins; i++) {
+    const wx = (i + 0.5) / wins * w - w / 2, wy = 1.25 + f * 2.3;
+    if (wy > h - 0.5) continue;
+    const k = 1 + Math.floor(r() * 4);
+    add(new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.96, 0.05), M.frame), grp, false).position.set(wx, wy, d / 2 + 0.015);
+    add(new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.8, 0.06), winMats[k - 1]), grp, false).position.set(wx, wy, d / 2 + 0.03);
+  }
+  return grp;
+}
+[
+  [-17.5, -14.0, 4.0, 3.5, 4.3, 0, 0], [-12.6, -15.2, 3.6, 3.2, 5.2, 1, 1], [-7.8, -14.6, 4.2, 3.6, 3.8, 2, 2],
+  [-3.2, -15.6, 3.4, 3.0, 6.2, 3, 3], [1.4, -14.2, 4.0, 3.4, 4.6, 4, 4], [6.0, -15.0, 3.8, 3.2, 3.6, 5, 0],
+  [10.6, -14.0, 4.0, 3.4, 5.2, 0, 1], [-22.0, -4.0, 3.6, 4.0, 4.0, 1, 2], [-18.2, 0.6, 3.4, 3.6, 3.6, 2, 3],
+  [4.4, -6.8, 4.2, 3.6, 5.0, 3, 4], [9.6, -6.2, 3.6, 3.2, 4.0, 4, 0], [-15.0, -21.0, 5.0, 3.6, 7.0, 5, 1],
+  [-6.0, -22.0, 4.6, 3.6, 8.0, 0, 2], [3.0, -22.0, 4.0, 3.4, 6.0, 1, 3],
+].forEach((h, i) => makeHouse(h[0], h[1], h[2], h[3], h[4], WALLS[h[5]], ROOFS[h[6]], 0, h[2] > 3.9 ? 3 : 2, 30 + i));
+
+/* ---------- 木 ---------- */
+function tree(x, z, s = 1) {
+  cyl(0.14 * s, 0.2 * s, 1.6 * s, M.trunk, x, 0.8 * s, z, 8);
+  sph(0.95 * s, M.leaf, x, 2.1 * s, z, { ico: true });
+  sph(0.7 * s, M.leaf2, x + 0.5 * s, 2.6 * s, z + 0.2 * s, { ico: true });
+  sph(0.6 * s, M.leaf, x - 0.45 * s, 2.7 * s, z - 0.1 * s, { ico: true });
+}
+tree(-11.2, -11.6, 1.1); tree(-6.6, -9.0, 1.0); tree(-17.4, -5.0, 0.9); tree(-16.8, -11.2, 1.0); tree(-15.5, 4.0, 1.0); tree(-0.8, -9.0, 0.9); tree(7.8, -10.5, 1.1);
+
+/* ---------- 街灯（宵から点く飾り） ---------- */
+const deco = [];
+function lampPost(x, z, h = 3.0) {
+  cyl(0.05, 0.07, h, M.metal, x, h / 2, z, 10);
+  cyl(0.16, 0.16, 0.06, M.metal, x, h + 0.02, z, 14);
+  const bm = std(lampBulbOff, 0.3, 0, { emissive: 0xffd48a, emissiveIntensity: 0 });
+  const b = sph(0.17, bm, x, h - 0.12, z, { cast: false });
+  return { bulb: b, mat: bm, top: new V3(x, h - 0.12, z) };
+}
+for (const [x, z] of [[-15.2, 2.1], [-1.0, 2.1], [-20.0, 4.9]]) deco.push(lampPost(x, z, 3.0));
+
+/* ---------- 日なたの場所に点く明かり（4か所） ---------- */
+const spotLamps = [];
+function spotLamp(key, bulbPos, lightPos, color, inten, extraMats = []) {
+  const light = new THREE.PointLight(color, 0, 8, 2); light.position.copy(lightPos); scene.add(light);
+  spotLamps.push({ key, light, inten, mats: extraMats, on: 0 });
+}
+
+/* ---------- 隣家（2階のベランダ） ---------- */
+const doorGlass = std(0x55627a, 0.2, 0.3, { emissive: 0xffd27a, emissiveIntensity: 0 });
+{
+  const x = -2.4, z = -2.6, w = 4.4, d = 4.0, h = 6.0;
+  const body = box(w, h, d, std(0xf2d7b4, 0.85), x, h / 2, z, { land: true });
+  const rf = add(new THREE.Mesh(prismGeo(w + 0.6, 1.8, d + 0.6), std(0x3f6f9e, 0.65))); rf.position.set(x, h, z); landables.push(rf);
+  box(3.0, 0.15, 1.3, M.stone, x, 3.06, -0.6 + 0.65, { land: true });                         // ベランダの床（上面 y=3.135）
+  for (const dx of [-1.45, -0.48, 0.48, 1.45]) box(0.05, 0.85, 0.05, M.rail, x + dx, 3.56, 0.66);
+  box(3.0, 0.06, 0.08, M.rail, x, 4.0, 0.66);
+  box(2.9, 0.78, 0.02, M.glass, x, 3.56, 0.66, { cast: false });
+  for (const sx of [-1, 1]) { box(0.08, 0.06, 1.3, M.rail, x + sx * 1.47, 4.0, 0.0); box(0.05, 0.85, 0.05, M.rail, x + sx * 1.47, 3.56, -0.55); box(0.02, 0.78, 1.25, M.glass, x + sx * 1.47, 3.56, 0.03, { cast: false }); }
+  box(1.5, 2.0, 0.06, M.frame, x, 4.2, -0.585, { cast: false });
+  box(1.3, 1.8, 0.07, doorGlass, x, 4.2, -0.57, { cast: false });                           // ベランダの窓（部屋の明かり）
+  box(1.0, 2.1, 0.08, M.door, x + 1.0, 1.05, -0.58, { cast: false });
+  box(0.9, 1.0, 0.05, M.frame, x - 1.2, 1.5, -0.585, { cast: false });
+  box(0.76, 0.86, 0.06, winMats[1], x - 1.2, 1.5, -0.57, { cast: false });
+  const wl = std(lampBulbOff, 0.3, 0, { emissive: 0xffd48a, emissiveIntensity: 0 });
+  box(0.14, 0.22, 0.14, M.metal, x + 0.95, 5.45, -0.53);
+  sph(0.12, wl, x + 0.95, 5.3, -0.42, { cast: false });
+  spotLamp('balcony', new V3(x + 0.95, 5.3, -0.42), new V3(x + 0.5, 4.9, 0.6), 0xffd08a, 14, [[doorGlass, 1.6], [wl, 2.4]]);
+}
+
+/* ---------- 洗濯物（物干し） ---------- */
+{
+  const z = -2.0;
+  cyl(0.05, 0.06, 2.9, M.pole, -8.4, 1.45, z, 10); cyl(0.05, 0.06, 2.9, M.pole, -4.4, 1.45, z, 10);
+  const line = cyl(0.012, 0.012, 4.2, M.rope, -6.5, 2.78, z, 6); line.rotation.z = Math.PI / 2;
+  const sg = new THREE.PlaneGeometry(2.6, 1.9, 16, 8);
+  const sp = sg.attributes.position;
+  for (let i = 0; i < sp.count; i++) sp.setZ(i, 0.05 * Math.sin(sp.getX(i) * 2.4) * (0.5 - sp.getY(i) / 1.9));
+  sg.computeVertexNormals();
+  const sheet = add(new THREE.Mesh(sg, M.sheet)); sheet.position.set(-6.9, 1.83, z);
+  const tw = add(new THREE.Mesh(new THREE.PlaneGeometry(0.7, 1.05, 4, 4), M.towel)); tw.position.set(-5.0, 2.25, z);
+  const sh = add(new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.7, 2, 2), M.shirt)); sh.position.set(-4.9 + 0.05, 2.4, z + 0.02); sh.visible = false;
+  for (const px of [-8.05, -6.9, -5.75, -5.25, -4.75]) box(0.05, 0.1, 0.05, M.curtain, px, 2.76, z + 0.02, { cast: false });
+  const lp = lampPost(-8.3, -1.1, 3.2);
+  spotLamp('laundry', lp.top, new V3(-7.6, 3.0, -0.6), 0xffd08a, 12, [[lp.mat, 2.6]]);
+}
+
+/* ---------- 公園（芝生・ベンチ・街灯） ---------- */
+{
+  const lawn = box(7.0, 0.12, 5.8, M.lawn, -13.4, 0.06, -5.0, { land: true, cast: false });
+  const bx = -15.2, bz = -7.0;
+  box(1.6, 0.08, 0.45, M.bench, bx, 0.48, bz); box(1.6, 0.4, 0.08, M.bench, bx, 0.72, bz - 0.22);
+  for (const dx of [-0.65, 0.65]) box(0.08, 0.44, 0.4, M.metal, bx + dx, 0.22, bz);
+  const lp = lampPost(-10.5, -3.0, 3.0);
+  spotLamp('lawn', lp.top, new V3(-11.6, 2.8, -3.6), 0xffd08a, 14, [[lp.mat, 2.6]]);
+}
+
+/* ---------- 屋外プール ---------- */
+{
+  const cx = -3.7, cz = 6.9;
+  // デッキ（外寸 6.6m×3.4m、水面 5.0m×2.2m）
+  const dm = std(0xffffff, 0.75, 0, { map: texTile });
+  box(6.6, 0.3, 0.6, dm, cx, 0.15, cz - 1.4, { land: true });
+  box(6.6, 0.3, 0.6, dm, cx, 0.15, cz + 1.4, { land: true });
+  box(0.8, 0.3, 2.2, dm, cx - 2.9, 0.15, cz, { land: true });
+  box(0.8, 0.3, 2.2, dm, cx + 2.9, 0.15, cz, { land: true });
+  const wgeo = new THREE.PlaneGeometry(5.0, 2.2, 20, 10);
+  const water = add(new THREE.Mesh(wgeo, M.water), scene, false, true); water.rotation.x = -Math.PI / 2; water.position.set(cx, 0.235, cz); landables.push(water);
+  box(5.0, 0.2, 2.2, M.poolTile, cx, 0.1, cz, { cast: false });
+  for (const dz of [-0.25, 0.25]) { const r = cyl(0.025, 0.025, 0.9, M.rail, cx + 2.2, 0.62, cz - 1.15 + dz, 8); }
+  const lp = lampPost(-7.5, 8.3, 2.6);
+  spotLamp('pool', lp.top, new V3(cx, 1.3, cz), 0xbff3ff, 12, [[lp.mat, 2.6], [M.water, 0.55]]);
+}
+
+/* ---------- 猫の家（手前を切り取ったドールハウス） ---------- */
+const hallFloorGlow = std(0x766a80, 0.7, 0, { emissive: 0xffd36a, emissiveIntensity: 0 });
+{
+  const { x0, x1, z0, z1, top, cx } = HOUSE;
+  box(x1 - x0, 0.5, z1 - z0, M.stone, (x0 + x1) / 2, 0.25, (z0 + z1) / 2);                         // 土台
+  box(cx - x0, 0.04, z1 - z0, M.wood, (x0 + cx) / 2, 0.5, (z0 + z1) / 2, { cast: false });         // 部屋の床
+  box(x1 - cx, 0.04, z1 - z0, hallFloorGlow, (cx + x1) / 2, 0.5, (z0 + z1) / 2, { cast: false });   // 廊下の床
+  // 奥の壁（窓穴 x1.4〜4.2・y1.6〜3.2）
+  const wz = z0 + 0.1;
+  box(x1 - x0, 1.6 - 0.5, 0.2, M.cream, (x0 + x1) / 2, (0.5 + 1.6) / 2, wz);
+  box(4.2 - 1.4, top - 3.2, 0.2, M.cream, 2.8, (3.2 + top) / 2, wz);
+  box(1.4 - x0, top - 1.6, 0.2, M.cream, (x0 + 1.4) / 2, (1.6 + top) / 2, wz);
+  box(cx - 4.2, top - 1.6, 0.2, M.cream, (4.2 + cx) / 2, (1.6 + top) / 2, wz);
+  box(x1 - cx, top - 1.6, 0.2, M.hallWall, (cx + x1) / 2, (1.6 + top) / 2, wz);
+  // 窓枠・ガラス・カーテン
+  box(2.9, 0.1, 0.26, M.frame, 2.8, 1.6, wz); box(2.9, 0.1, 0.26, M.frame, 2.8, 3.2, wz);
+  box(0.1, 1.7, 0.26, M.frame, 1.4, 2.4, wz); box(0.1, 1.7, 0.26, M.frame, 4.2, 2.4, wz); box(0.06, 1.6, 0.22, M.frame, 2.8, 2.4, wz);
+  box(2.8, 1.6, 0.02, M.glass, 2.8, 2.4, wz, { cast: false });
+  box(0.5, 2.0, 0.08, M.curtain, 1.15, 2.55, wz + 0.16); box(0.5, 2.0, 0.08, M.curtain, 4.45, 2.55, wz + 0.16);
+  // 左の腰壁・右の外壁・仕切り（戸口つき）・廊下の天井
+  box(0.2, 0.8, z1 - z0, M.cream, x0 + 0.1, 0.9, (z0 + z1) / 2);
+  box(0.2, top - 0.5, z1 - z0, M.hallWall, x1 - 0.1, (0.5 + top) / 2, (z0 + z1) / 2);
+  box(0.2, top - 0.5, 1.4, M.hallWall, cx, (0.5 + top) / 2, z0 + 0.8);
+  box(0.16, 2.5, 0.16, M.frame, cx, 0.5 + 1.25, 2.38); box(0.16, 2.5, 0.16, M.frame, cx, 0.5 + 1.25, 3.95);
+  box(0.2, top - 3.0, z1 - z0 - 1.4, M.hallWall, cx, (3.0 + top) / 2, z0 + 1.4 + (z1 - z0 - 1.4) / 2);
+  box(x1 - cx + 0.1, 0.18, z1 - z0, M.hallWall, (cx + x1) / 2, top - 0.09, (z0 + z1) / 2);
+  box(x1 - cx, 0.7, 0.14, M.hallWall, (cx + x1) / 2, top - 0.45, z1 - 0.07);
+  box(0.9, 2.1, 0.06, M.door, 6.55, 0.52 + 1.05, z0 + 0.23);
+  sph(0.05, M.knob, 6.85, 1.55, z0 + 0.28, { cast: false });
+  // 窓辺のベンチと座布団
+  box(BENCH.x1 - BENCH.x0, BENCH.top - 0.52, BENCH.z1 - BENCH.z0, M.bench, (BENCH.x0 + BENCH.x1) / 2, (BENCH.top + 0.52) / 2, (BENCH.z0 + BENCH.z1) / 2);
+  const cu = new THREE.Mesh(new THREE.CylinderGeometry(1, 1.04, CUSH.h, 40), M.cushion);
+  cu.scale.set(CUSH.rx, 1, CUSH.rz); cu.position.set(CUSH.x, BENCH.top + CUSH.h / 2, CUSH.z); add(cu);
+  // ラグ・植木鉢
+  const rug = cyl(1, 1, 0.02, M.rug, 3.6, 0.53, 3.7, 40, { cast: false }); rug.scale.set(1.3, 1, 0.8);
+  cyl(0.22, 0.17, 0.42, M.pot, 4.95, 0.73, 1.45, 16);
+  sph(0.38, M.leaf, 4.95, 1.18, 1.45, { ico: true }); sph(0.26, M.leaf2, 5.1, 1.45, 1.5, { ico: true });
+}
+
+/* ---------- 空：天球・太陽・月・星・雲 ---------- */
+const skyGeo = new THREE.SphereGeometry(160, 32, 16);
+skyGeo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(skyGeo.attributes.position.count * 3), 3));
+const sky = new THREE.Mesh(skyGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false, toneMapped: false }));
+sky.renderOrder = -10; scene.add(sky);
+const sunBall = new THREE.Mesh(new THREE.SphereGeometry(3.4, 32, 20), new THREE.MeshBasicMaterial({ color: 0xfff1a0, fog: false, toneMapped: false }));
+scene.add(sunBall);
+const sunHalo = new THREE.Mesh(new THREE.SphereGeometry(5.6, 24, 16), new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.25, fog: false, depthWrite: false, blending: THREE.AdditiveBlending }));
+sunBall.add(sunHalo);
+const moon = new THREE.Group(); scene.add(moon);
+{
+  const mm = std(0xfff4c8, 0.9, 0, { emissive: 0xfff0b0, emissiveIntensity: 0.9, fog: false });
+  moon.add(new THREE.Mesh(new THREE.SphereGeometry(3.3, 32, 20), mm));
+  const dk = std(0x5a4a3a, 0.8, 0, { fog: false });
+  for (const s of [-1, 1]) {                                         // ねむそうな目（閉じた弧）
+    const e = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.13, 8, 20, Math.PI), dk);
+    e.position.set(s * 1.2, 0.5, 3.45); e.rotation.z = Math.PI; moon.add(e);
+    const ch = new THREE.Mesh(new THREE.SphereGeometry(0.45, 14, 10), std(0xffb0a8, 0.9, 0, { emissive: 0xff9a90, emissiveIntensity: 0.4, fog: false }));
+    ch.position.set(s * 1.9, -0.5, 3.0); ch.scale.set(1, 0.6, 0.4); moon.add(ch);
+  }
+  const m = new THREE.Mesh(new THREE.TorusGeometry(0.7, 0.13, 8, 20, Math.PI), dk);
+  m.position.set(0, -0.7, 3.45); m.rotation.z = Math.PI; moon.add(m);
+}
+const moonHalo = new THREE.Mesh(new THREE.SphereGeometry(6, 24, 16), new THREE.MeshBasicMaterial({ color: 0xbfd4ff, transparent: true, opacity: 0.0, fog: false, depthWrite: false, blending: THREE.AdditiveBlending }));
+moon.add(moonHalo);
+const starMat = new THREE.MeshBasicMaterial({ color: 0xfff6c8, transparent: true, opacity: 0, fog: false, depthWrite: false });
+const STAR_N = 140;
+const stars = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.45, 0), starMat, STAR_N);
+{
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new V3(), p = new V3();
+  for (let i = 0; i < STAR_N; i++) {
+    const a = (rnd() - 0.5) * 2.2, el = 0.12 + rnd() * 0.6, r = 120;
+    p.set(Math.sin(a) * Math.cos(el) * r, Math.sin(el) * r, -Math.cos(a) * Math.cos(el) * r);
+    q.setFromEuler(new THREE.Euler(rnd() * 3, rnd() * 3, 0)); s.setScalar(0.6 + rnd() * 1.2);
+    m4.compose(p, q, s); stars.setMatrixAt(i, m4);
+  }
+}
+scene.add(stars);
+const clouds = [];
+for (const [x, y, z, s] of [[-30, 22, -80, 1.6], [6, 26, -90, 1.3], [32, 18, -85, 1.4], [-55, 16, -70, 1.2]]) {
+  const g = new THREE.Group(); g.position.set(x, y, z); g.scale.setScalar(s); scene.add(g);
+  const cm = std(0xffffff, 1, 0, { fog: false, transparent: true, opacity: 1 });
+  for (const [dx, dy, r] of [[0, 0, 3], [3, -0.6, 2.4], [-3, -0.7, 2.2], [1.2, 1.4, 2.2]]) { const m = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12), cm); m.position.set(dx, dy, 0); g.add(m); }
+  clouds.push({ g, m: cm });
+}
+
+/* ---------- 暗転の4段階（昼 → 夕方 → 宵 → 夜 → 真夜中） ---------- */
+const PHASES = [
+  { top: 0x4fa8f0, hor: 0xcdeeff, sun: 0xfff3dc, sunI: 3.0, dir: [8, 16, 10], hs: 0xdff1ff, hg: 0x6f8a5a, hI: 0.9, env: 0.9, star: 0, cloud: 1 },     // 0 昼
+  { top: 0xf08a5a, hor: 0xffd59a, sun: 0xffa060, sunI: 2.0, dir: [-16, 6, 6], hs: 0xffcf9f, hg: 0x6a5a50, hI: 0.62, env: 0.6, star: 0, cloud: 0.8 }, // 1 夕方
+  { top: 0x3d3f8e, hor: 0xd98a8a, sun: 0xff9a7a, sunI: 0.75, dir: [-18, 3.5, 4], hs: 0x9a94d4, hg: 0x403a50, hI: 0.45, env: 0.35, star: 0.35, cloud: 0.4 }, // 2 宵
+  { top: 0x1b2866, hor: 0x48508c, sun: 0xb4c4ff, sunI: 0.55, dir: [10, 14, 8], hs: 0x6e7cc4, hg: 0x2a2a44, hI: 0.36, env: 0.22, star: 0.75, cloud: 0.1 }, // 3 夜
+  { top: 0x0c1236, hor: 0x262e62, sun: 0xa6baff, sunI: 0.45, dir: [10, 14, 8], hs: 0x5a68b0, hg: 0x20203a, hI: 0.32, env: 0.16, star: 1, cloud: 0 },    // 4 真夜中
+];
+const SUN_PATH = [[-2, 12.5, -56], [-14, 7, -60], [-22, 2, -60], [-26, -6, -60], [-26, -10, -60]];
+const MOON_PATH = [[10, -9, -55], [10, -6, -55], [8, 3.5, -55], [4, 8.5, -55], [1, 11.5, -55]];
+const cA = new THREE.Color(), cB = new THREE.Color(), cC = new THREE.Color(), cD = new THREE.Color();
+let phaseP = 0, phaseApplied = -1;
+function mixCol(a, b, f, out) { return out.set(a).lerp(cD.set(b), f); }
+function applyPhase(P) {
+  const i = Math.min(3, Math.floor(P)), f = P - i, A = PHASES[i], B = PHASES[i + 1];
+  const L = (k) => lerp(A[k], B[k], f);
+  const top = mixCol(A.top, B.top, f, cA), hor = mixCol(A.hor, B.hor, f, cB);
+  const pos = skyGeo.attributes.position, col = skyGeo.attributes.color;
+  for (let k = 0; k < pos.count; k++) {
+    const y = pos.getY(k) / 160;
+    cC.copy(hor).lerp(top, Math.pow(clamp(y, 0, 1), 0.55));
+    if (y < 0) cC.multiplyScalar(1 - Math.min(0.4, -y));
+    col.setXYZ(k, cC.r, cC.g, cC.b);
+  }
+  col.needsUpdate = true;
+  scene.fog.color.copy(hor);
+  renderer.setClearColor(hor);
+  mixCol(A.sun, B.sun, f, sunL.color); sunL.intensity = L('sunI');
+  sunL.position.set(lerp(A.dir[0], B.dir[0], f), lerp(A.dir[1], B.dir[1], f), lerp(A.dir[2], B.dir[2], f));
+  mixCol(A.hs, B.hs, f, hemi.color); mixCol(A.hg, B.hg, f, hemi.groundColor); hemi.intensity = L('hI');
+  scene.environmentIntensity = L('env');
+  starMat.opacity = L('star');
+  for (const c of clouds) { c.m.opacity = L('cloud'); c.g.visible = c.m.opacity > 0.02; }
+  const sp = SUN_PATH[i], sq = SUN_PATH[i + 1], mp = MOON_PATH[i], mq = MOON_PATH[i + 1];
+  sunBall.position.set(lerp(sp[0], sq[0], f), lerp(sp[1], sq[1], f), lerp(sp[2], sq[2], f));
+  sunBall.material.color.setHSL(lerp(0.14, 0.05, clamp(P / 2, 0, 1)), 1, lerp(0.8, 0.62, clamp(P / 2, 0, 1)));
+  sunBall.scale.setScalar(1 + 0.25 * clamp(P, 0, 2));
+  sunBall.visible = P < 3.2;
+  moon.position.set(lerp(mp[0], mq[0], f), lerp(mp[1], mq[1], f), lerp(mp[2], mq[2], f));
+  moon.lookAt(camera.position);
+  moon.visible = P > 0.6;
+  moonHalo.material.opacity = 0.12 * clamp(P - 1.5, 0, 2.5) / 2.5;
+  // 段階ごとに街の窓が点く（窓 k は P ≥ k−0.5 から）
+  winMats.forEach((m, k) => { m.emissiveIntensity = 1.7 * smooth((P - (k + 1) + 1.0) / 0.8); });
+  for (const d of deco) d.mat.emissiveIntensity = 2.4 * smooth((P - 0.8) / 0.8);
+}
+
+/* ---------- 日なた（4枚の実ジオメトリ） ---------- */
+const tmpV = new V3(), tmpV2 = new V3(), tmpQ = new THREE.Quaternion(), tmpM = new THREE.Matrix4();
+const UP = new V3(0, 1, 0);
+const glintGeo = new THREE.OctahedronGeometry(0.075, 0);
+const glintMat = new THREE.MeshBasicMaterial({ color: 0xfff1a8, toneMapped: false });
+class Patch {
+  constructor(i, spec) {
+    this.i = i; this.spec = spec; this.key = spec.key; this.w = spec.w; this.d = spec.d;
+    const g = new THREE.BoxGeometry(spec.w, PATCH_T, spec.d, Math.max(8, Math.round(spec.w * 12)), 1, Math.max(6, Math.round(spec.d * 12)));
+    this.geo = g; this.base = Float32Array.from(g.attributes.position.array);
+    this.mat = std(0xffc23a, 0.45, 0, { emissive: 0xff9500, emissiveIntensity: 0.6 });
+    this.mesh = new THREE.Mesh(g, this.mat); this.mesh.castShadow = false; this.mesh.receiveShadow = false;
+    this.mesh.userData.patch = this;
+    scene.add(this.mesh);
+    this.light = new THREE.PointLight(0xffd88a, 0, 6, 2); scene.add(this.light);
+    this.spotPos = new V3().fromArray(spec.pos);
+    this.spotQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(...spec.rot));
+    this.from = { p: new V3(), q: new THREE.Quaternion(), s: new V3(1, 1, 1) };
+    this.to = { p: new V3(), q: new THREE.Quaternion(), s: new V3(1, 1, 1) };
+    this.dest = -1;      // 重なり順・廊下順・落下順
+    this.glints = new THREE.Group(); scene.add(this.glints);
+    for (let k = 0; k < 6; k++) {
+      const g = new THREE.Mesh(glintGeo, glintMat);
+      g.userData = { ox: (rnd() - 0.5) * spec.w * 0.85, oz: (rnd() - 0.5) * spec.d * 0.85, ph: rnd() };
+      this.glints.add(g);
+    }
+    this.reset();
+  }
+  reset() {
+    this.state = 'ON_SPOT'; this.t = 0;
+    this.peel = 0; this.hb = 0; this.puff = 0; this.splat = 0; this.wiggle = 0;
+    this.ripple = this.key === 'pool' ? 1 : 0;
+    this.mesh.position.copy(this.spotPos); this.mesh.quaternion.copy(this.spotQuat); this.mesh.scale.set(1, 1, 1);
+    this.dest = -1;
+  }
+  deform(time) {
+    const a = this.geo.attributes.position.array, b = this.base, w = this.w, d = this.d;
+    const peel = this.peel, hb = this.hb, puff = this.puff, rip = this.ripple, sp = this.splat;
+    const xf = w / 2 - peel * w * 0.62, R = 0.1 + 0.12 * peel, wig = this.wiggle;
+    for (let k = 0; k < a.length; k += 3) {
+      const x = b[k], y = b[k + 1], z = b[k + 2];
+      let px = x, py = y;
+      if (peel > 0 && x > xf) {                     // ペリッ：+x の端から筒状にめくれ上がる
+        const s = x - xf, th = s / R;
+        if (th <= Math.PI) { px = xf + (R - y) * Math.sin(th); py = R - (R - y) * Math.cos(th); }
+        else { px = xf - (s - Math.PI * R); py = 2 * R - y; }
+      }
+      if (wig > 0 && x > w / 2 - 0.5) py += wig * (x - (w / 2 - 0.5)) * 0.6;   // 触ると端が少しめくれる
+      if (hb > 0) {                                  // 手に持つと はためく
+        const u = x / (w / 2), v = z / (d / 2);
+        const hy = y + 0.07 * Math.sin(x * 3.1 + time * 7.0) + 0.05 * Math.sin(z * 3.7 + time * 5.3) - 0.16 * u * u - 0.08 * v * v;
+        px = lerp(px, x, hb); py = lerp(py, hy, hb);
+      }
+      if (puff > 0 && y > 0) { const u = x / (w / 2), v = z / (d / 2); py += puff * (1 - u * u) * (1 - v * v); }
+      if (rip > 0) py += rip * 0.025 * Math.sin(x * 2.2 + time * 2.0) * Math.cos(z * 2.6 + time * 1.6);
+      a[k] = px * (1 + sp * 0.1); a[k + 1] = py * (1 - sp * 0.55); a[k + 2] = z * (1 + sp * 0.1);
+    }
+    this.geo.attributes.position.needsUpdate = true;
+    this.geo.computeVertexNormals();
+  }
+  startFlight(state, toP, toQ, toS, dur) {
+    this.state = state; this.t = 0; this.dur = dur;
+    this.from.p.copy(this.mesh.position); this.from.q.copy(this.mesh.quaternion); this.from.s.copy(this.mesh.scale);
+    this.to.p.copy(toP); this.to.q.copy(toQ); this.to.s.copy(toS);
+    this.from.peel = this.peel; this.from.hb = this.hb; this.from.puff = this.puff;
+  }
+  get settled() { return this.state === 'STACKED' || this.state === 'FALLEN' || this.state === 'IN_HALL'; }
+}
+const patches = SPOTS.map((s, i) => new Patch(i, s));
+
+/* ---------- 窓辺の「凝縮された昼」 ---------- */
+const pileLight = new THREE.PointLight(0xffe2a0, 0, 4.8, 2); pileLight.position.set(CUSH.x, 3.7, CUSH.z + 1.9); scene.add(pileLight);
+const bubble = new THREE.Group(); bubble.position.set(CUSH.x, CUSH_TOP, CUSH.z); scene.add(bubble);
+const bubbleMat = new THREE.MeshBasicMaterial({ color: 0x8fd8ff, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending });
+const bubbleDome = new THREE.Mesh(new THREE.SphereGeometry(1, 40, 20, 0, Math.PI * 2, 0, Math.PI / 2), bubbleMat);
+bubble.add(bubbleDome);
+const miniSun = new THREE.Mesh(new THREE.SphereGeometry(0.11, 18, 12), new THREE.MeshBasicMaterial({ color: 0xfff0a0, toneMapped: false }));
+miniSun.position.set(-0.35, 0.78, 0.25); bubble.add(miniSun);
+const miniCloud = new THREE.Group(); bubble.add(miniCloud); miniCloud.position.set(0.35, 0.68, 0.2);
+for (const [dx, r] of [[0, 0.08], [0.09, 0.06], [-0.09, 0.055]]) { const m = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 })); m.position.x = dx; miniCloud.add(m); }
+const pileVis = { r: 0.001, light: 0, glow: 0 };
+
+/* ---------- 着地点の目安（落ちる場所に影の輪） ---------- */
+const dropRing = new THREE.Mesh(new THREE.RingGeometry(0.35, 0.55, 32), new THREE.MeshBasicMaterial({ color: 0x223044, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
+dropRing.renderOrder = 2; scene.add(dropRing);
+
+/* ---------- ヒント（光の粒が日なたから猫へ流れる） ---------- */
+const hintDots = [];
+for (let i = 0; i < 7; i++) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffe9a0, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
+  scene.add(m); hintDots.push(m);
+}
+
+/* ---------- 猫（実ジオメトリの階層モデル） ---------- */
+const catRoot = new THREE.Group(); scene.add(catRoot);
+const catBody = new THREE.Group(); catBody.scale.setScalar(CAT_S); catRoot.add(catBody);
+const matFur = std(0xffffff, 0.85, 0, { map: texFur });
+const matFurP = std(0xf0902e, 0.85);
+const matWhiteF = std(0xfff4e6, 0.9);
+const matPink = std(0xf4a0a8, 0.7);
+const matDark = std(0x2a1e1a, 0.4);
+const matSweat = new THREE.MeshPhysicalMaterial({ color: 0x9fdcff, roughness: 0.05, metalness: 0, transparent: true, opacity: 0.9, clearcoat: 1 });
+const cat = {
+  body: add(new THREE.Mesh(new THREE.SphereGeometry(1, 36, 22), matFur), catBody),
+  belly: add(new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), matWhiteF), catBody),
+  head: new THREE.Group(), legs: [], tail: [], sweat: [],
+  mode: 'SLEEP', t: 0, pos: new V3(), yaw: 0, walkPh: 0, target: null, phaseSeq: '',
+  pose: null, poseFrom: null, poseTo: null, poseT: 1, poseDur: 1,
+  sweatAmt: 0, eyes: 0, wipe: 0, earTw: 0, flick: 0, peek: 0, peekYaw: 0, pop: 1, hopFrom: new V3(), hopTo: new V3(), hopH: 0,
+};
+catBody.add(cat.head);
+{
+  const h = cat.head;
+  const skull = add(new THREE.Mesh(new THREE.SphereGeometry(0.25, 30, 22), matFurP), h); skull.scale.set(1.0, 0.9, 1.1);
+  for (let k = -1; k <= 1; k++) { const st = add(new THREE.Mesh(new THREE.CapsuleGeometry(0.014, 0.08, 3, 6), std(0xc8621c, 0.85)), h, false); st.position.set(0.11, 0.17, k * 0.06); st.rotation.set(k * 0.25, 0, -0.75); }
+  for (const s of [-1, 1]) {
+    const ear = add(new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.2, 14), matFurP), h); ear.position.set(-0.03, 0.2, s * 0.13); ear.rotation.x = s * 0.38;
+    const inn = add(new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.13, 12), matPink), h, false); inn.position.set(0.0, 0.19, s * 0.125); inn.rotation.x = s * 0.38;
+    ear.userData.s = s; (h.userData.ears ||= []).push(ear, inn);
+    const muz = add(new THREE.Mesh(new THREE.SphereGeometry(0.085, 16, 12), matWhiteF), h, false); muz.position.set(0.2, -0.07, s * 0.055);
+    const ce = add(new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.016, 6, 14, Math.PI), matDark), h, false);   // 閉じた目
+    ce.position.set(0.2, 0.04, s * 0.1); ce.rotation.set(0, Math.PI / 2, Math.PI);
+    const oe = add(new THREE.Mesh(new THREE.SphereGeometry(0.042, 14, 10), matDark), h, false);                  // 開いた目
+    oe.position.set(0.205, 0.045, s * 0.1); oe.scale.set(0.6, 1, 1);
+    const hl = add(new THREE.Mesh(new THREE.SphereGeometry(0.012, 8, 6), std(0xffffff, 0.2)), oe, false); hl.position.set(0.035, 0.015, -0.01 * s);
+    (h.userData.closed ||= []).push(ce); (h.userData.open ||= []).push(oe);
+    const blush = add(new THREE.Mesh(new THREE.SphereGeometry(0.045, 12, 8), std(0xff9aa6, 0.9)), h, false); blush.position.set(0.15, -0.03, s * 0.17); blush.scale.set(0.5, 0.6, 1);
+    for (let k = 0; k < 3; k++) {
+      const wsk = add(new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.24, 4), matDark), h, false);
+      wsk.position.set(0.21, -0.06 + (k - 1) * 0.025, s * 0.17); wsk.rotation.set(Math.PI / 2 + (k - 1) * 0.15 * s, 0, 0);
+    }
+  }
+  const chin = add(new THREE.Mesh(new THREE.SphereGeometry(0.07, 14, 10), matWhiteF), h, false); chin.position.set(0.17, -0.12, 0);
+  const nose = add(new THREE.Mesh(new THREE.SphereGeometry(0.032, 12, 8), matPink), h, false); nose.position.set(0.27, -0.025, 0); nose.scale.set(1, 0.7, 1.2);
+  for (let k = 0; k < 3; k++) {                                       // 汗のしずく（涙形のレース体）
+    const pts = []; for (let i = 0; i <= 10; i++) { const t = i / 10; pts.push(new THREE.Vector2(Math.sin(t * Math.PI) * 0.035 * (0.4 + t * 0.6), 0.09 - t * 0.09)); }
+    const d = add(new THREE.Mesh(new THREE.LatheGeometry(pts, 12), matSweat), h, false);
+    d.userData.home = new V3(-0.02 + k * 0.08, 0.22 + (k % 2) * 0.05, -0.2 + k * 0.06 - 0.06);
+    d.position.copy(d.userData.home); d.visible = false; cat.sweat.push(d);
+  }
+}
+for (const [lx, lz] of [[0.3, 0.16], [0.3, -0.16], [-0.3, 0.16], [-0.3, -0.16]]) {
+  const g = new THREE.Group(); catBody.add(g);
+  const cap = add(new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.34, 4, 10), matFur), g); cap.position.y = -0.245;
+  const paw = add(new THREE.Mesh(new THREE.SphereGeometry(0.085, 14, 10), matWhiteF), g); paw.position.y = -0.46; paw.scale.set(1.25, 0.7, 1);
+  cat.legs.push({ g, lx, lz });
+}
+const matTailTip = std(0xc8621c, 0.85);
+for (let i = 0; i < 22; i++) {
+  const r = 0.07 - i * 0.0012;
+  cat.tail.push(add(new THREE.Mesh(new THREE.SphereGeometry(r, 12, 9), i > 17 ? matTailTip : matFurP), catBody));
+}
+const POSES = {
+  curl:   { bx: 0.50, by: 0.25, bz: 0.40, bodyY: 0.25, headX: 0.40, headY: 0.22, headZ: -0.10, headPitch: 0.32, headRoll: -0.3, headYaw: 0.45, leg: 0.02, splay: 0, tail: 0 },
+  stand:  { bx: 0.50, by: 0.25, bz: 0.29, bodyY: 0.56, headX: 0.56, headY: 0.84, headZ: 0, headPitch: -0.05, headRoll: 0, headYaw: 0, leg: 1, splay: 0, tail: 1 },
+  sprawl: { bx: 0.58, by: 0.17, bz: 0.41, bodyY: 0.17, headX: 0.66, headY: 0.17, headZ: 0, headPitch: 0.05, headRoll: 0.85, headYaw: 0.25, leg: 1, splay: 1, tail: 2 },
+};
+const POSE_KEYS = Object.keys(POSES.curl);
+function poseLerp(A, B, t, out = {}) { for (const k of POSE_KEYS) out[k] = lerp(A[k], B[k], t); return out; }
+cat.pose = Object.assign({}, POSES.curl); cat.poseFrom = Object.assign({}, POSES.curl); cat.poseTo = POSES.curl;
+function setPose(name, dur) { cat.poseFrom = Object.assign({}, cat.pose); cat.poseTo = POSES[name]; cat.poseT = 0; cat.poseDur = dur; }
+const tailTmp = new V3();
+function applyCatPose(time, frozen) {
+  const p = cat.pose, heat = G.heatVis;
+  const sleepy = cat.mode === 'SLEEP' || cat.mode === 'CURL_DONE';
+  const breathe = frozen ? 0 : (sleepy ? 0.035 * Math.sin(time * 2.2) : (cat.mode === 'SPRAWL_DONE' ? 0.06 * Math.sin(time * 9) : 0));
+  const flat = sleepy && cat.mode === 'SLEEP' ? 1 - 0.05 * heat : 1;
+  cat.body.scale.set(p.bx, p.by * (1 + breathe) * flat, p.bz); cat.body.position.set(0, p.bodyY * flat, 0);
+  cat.belly.scale.set(p.bx * 0.82, p.by * 0.78 * flat, p.bz * 0.86); cat.belly.position.set(0.05, p.bodyY * flat - p.by * 0.26, 0);
+  const h = cat.head;
+  h.position.set(p.headX, p.headY * (sleepy ? flat : 1) + cat.peek * 0.18, p.headZ);
+  h.rotation.set(p.headRoll * (1 - cat.peek), p.headYaw * (1 - cat.peek) + cat.peekYaw * cat.peek, -p.headPitch + cat.peek * 0.25);
+  const tw = cat.earTw > 0 ? Math.sin(cat.earTw * 30) * 0.35 * cat.earTw : 0;
+  h.userData.ears.forEach((e, i) => { e.rotation.z = (i < 2 ? -1 : 1) * 0 + tw * (i % 2 ? 0.8 : 1); });
+  const eo = Math.max(cat.eyes, cat.peek);
+  h.userData.closed.forEach(e => e.visible = eo < 0.5);
+  h.userData.open.forEach(e => { e.visible = eo >= 0.5; e.scale.y = lerp(0.35, 1, (eo - 0.5) * 2); });
+  // 脚
+  const walk = cat.mode === 'WALK' ? 1 : 0;
+  cat.legs.forEach((L, i) => {
+    const front = L.lx > 0;
+    L.g.position.set(L.lx * p.bx / 0.5, p.bodyY * flat, L.lz * p.bz / 0.29 * 0.9);
+    const len = lerp(p.bodyY / 0.5, 0.9, p.splay) * p.leg;
+    L.g.scale.set(1, Math.max(0.001, len), 1);
+    const ph = cat.walkPh + (i === 0 || i === 3 ? 0 : Math.PI);
+    let rz = walk * Math.sin(ph) * 0.5 + p.splay * (front ? 1.35 : -1.35), rx = p.splay * (L.lz > 0 ? 0.25 : -0.25);
+    if (i === 1 && cat.wipe > 0) { rz = lerp(rz, 2.55, cat.wipe); rx = lerp(rx, 0.35 * Math.sin(time * 14), cat.wipe); L.g.scale.y = lerp(L.g.scale.y, 0.95, cat.wipe); }
+    L.g.rotation.set(rx, 0, rz);
+  });
+  // しっぽ（0:体に巻く 1:立てる 2:だらんと伸ばす）
+  const swish = frozen ? 0 : Math.sin(time * (1.4 + heat * 0.6)) * (0.15 + 0.1 * heat) + cat.flick * Math.sin(time * 20) * 0.5;
+  const bx = p.bx, base = [-bx * 0.92, p.bodyY * flat * 0.75, 0];
+  cat.tail.forEach((m, i) => {
+    const s = i / (cat.tail.length - 1);
+    const a = Math.PI + s * 1.95 + (sleepy ? swish * 0.15 * s : 0);
+    const W = [Math.cos(a) * (bx + 0.12) * (1 - 0.08 * s), 0.07 + 0.05 * (1 - s), Math.sin(a) * (p.bz + 0.12)];
+    const R = [base[0] - 0.12 * s - 0.05 * Math.sin(s * 3), base[1] + 0.68 * s, 0.14 * Math.sin(s * 2.4) * swish * 2.5];
+    R[0] += 0.18 * s * s * s;
+    const S = [base[0] - 0.85 * s, 0.07, 0.06 * Math.sin(s * 4 + time * (frozen ? 0 : 1))];
+    const tm = p.tail;
+    let P;
+    if (tm <= 1) P = [lerp(W[0], R[0], tm), lerp(W[1], R[1], tm), lerp(W[2], R[2], tm)];
+    else { const f = tm - 1; P = [lerp(R[0], S[0], f), lerp(R[1], S[1], f), lerp(R[2], S[2], f)]; }
+    m.position.set(P[0], P[1], P[2]);
+  });
+  // 汗
+  cat.sweat.forEach((d, k) => {
+    d.visible = cat.sweatAmt > 0.05;
+    d.scale.setScalar(Math.max(0.001, cat.sweatAmt) * (0.8 + 0.2 * Math.sin(time * 3 + k)));
+  });
+}
+
+/* ---------- 音（WebAudio 合成のみ） ---------- */
+let ac = null, master = null;
+function ensureAudio() {
+  if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+  try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { ac = null; return; }
+  master = ac.createGain(); master.gain.value = 0.55; master.connect(ac.destination);
+}
+function tone(f0, f1, dur, type = 'sine', vol = 0.2, delay = 0) {
+  if (!ac) return; const t = ac.currentTime + delay;
+  const o = ac.createOscillator(), g = ac.createGain(); o.type = type;
+  o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + 0.05);
+}
+let noiseBuf = null;
+function noise(dur, f0, f1, q, vol, delay = 0) {
+  if (!ac) return; const t = ac.currentTime + delay;
+  if (!noiseBuf) { noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+  const s = ac.createBufferSource(); s.buffer = noiseBuf;
+  const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = q; f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  const g = ac.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(f); f.connect(g); g.connect(master); s.start(t); s.stop(t + dur + 0.05);
+}
+const SND = {
+  peel() { noise(0.16, 5200, 1400, 3, 0.4); tone(1900, 700, 0.09, 'triangle', 0.08, 0.02); },
+  stack(k) { const f = [523, 659, 784, 1047][k] || 1047; tone(f, f * 1.02, 0.4, 'sine', 0.28); tone(f * 2, f * 2, 0.22, 'triangle', 0.06, 0.03); },
+  fall() { tone(170, 70, 0.28, 'sine', 0.4); noise(0.12, 700, 200, 1.5, 0.25, 0.02); },
+  hall() { tone(330, 250, 0.32, 'triangle', 0.22); noise(0.1, 900, 400, 1, 0.12); },
+  lamp() { tone(2300, 2200, 0.04, 'square', 0.05); tone(1318, 1318, 0.5, 'sine', 0.09, 0.05); },
+  meow() { if (!ac) return; tone(620, 900, 0.18, 'sawtooth', 0.07); tone(900, 520, 0.32, 'sawtooth', 0.06, 0.17); tone(620, 900, 0.18, 'sine', 0.1); tone(900, 520, 0.32, 'sine', 0.08, 0.17); },
+  chime() { [1568, 2093, 2637].forEach((f, i) => tone(f, f, 0.9, 'sine', 0.08, i * 0.06)); },
+  wipe() { noise(0.35, 700, 2600, 1.2, 0.16); },
+  step() { tone(240, 180, 0.05, 'sine', 0.06); },
+  hop() { tone(400, 800, 0.12, 'sine', 0.12); },
+  thud() { tone(140, 90, 0.12, 'sine', 0.2); },
+  recoil() { tone(700, 1300, 0.12, 'square', 0.06); tone(1300, 900, 0.18, 'sine', 0.1, 0.1); },
+  sigh() { noise(0.6, 600, 300, 0.8, 0.12); },
+  morning() { [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, f, 0.5, 'triangle', 0.12, i * 0.09)); },
+  jiggle() { tone(300, 420, 0.08, 'triangle', 0.12); tone(420, 300, 0.08, 'triangle', 0.12, 0.08); },
+};
+
+/* ---------- ゲーム状態 ---------- */
+const G = {
+  mode: 'PLAY', t: 0, pile: 0, hall: 0, road: 0, landed: 0, heat: 0, heatVis: 0,
+  ending: null, hover: null, idle: 0, log: [], hintI: 0,
+};
+let T = 0;                       // 世界時計（核の静止中は止まる）
+function logEv(ev, data = {}) { const e = Object.assign({ t: +performance.now().toFixed(0), ev }, data); G.log.push(e); if (G.log.length > 400) G.log.shift(); }
+function setMode(m) { logEv('mode', { from: G.mode, to: m, sec: +G.t.toFixed(2) }); G.mode = m; G.t = 0; }
+
+/* 判定式 1：指を置いた座標 → どの日なたを剥がすか（いちばん近い1枚・距離の上限なし＝必ず剥がれる） */
+function pickPatch(x, y) {
+  let best = null, bd = Infinity;
+  for (const p of patches) if (p.state === 'ON_SPOT') {
+    const s = toScreen(p.mesh.position);
+    const d = Math.hypot(s.x - x, s.y - y);
+    if (d < bd) { bd = d; best = p; }
+  }
+  return best;
+}
+/* 判定式 2：指を離した横位置 u → 行き先の状態 */
+function zones() {
+  const zm = (HOUSE.z0 + HOUSE.z1) / 2;
+  const uHouse = toScreen(tmpV2.set(HOUSE.x0, 1.6, zm)).x / window.innerWidth;
+  const uPart = toScreen(tmpV2.set(HOUSE.cx, 1.6, HOUSE.z1)).x / window.innerWidth;
+  return { uCat: clamp(uHouse - ZONE_MARGIN, 0.3, 0.62), uHall: clamp(uPart, 0.78, 0.95) };
+}
+function classifyRelease(u, v, z) {
+  if (u >= z.uHall) return 'ST_HALL';     // 右端の薄暗い廊下：日陰の上に昼を敷く
+  if (u >= z.uCat) return 'ST_STACK';     // 広い猫ゾーン：窓辺の寝床に重なる
+  return 'ST_FALL';                       // 街の上：その真下へ落ちて地面に貼り付く（戻らない）
+}
+/* 判定式 3：全4枚が落ち着いたときの結末（検証用の純関数。実際の進行は下の連鎖で同じ値を参照する） */
+function decideEnding(pile, hall, road) {
+  const heat = pile + hall;               // 家の中に入った昼＝猫の暑さ
+  if (road > 0 || heat < 4) return 'END_DROP';
+  if (hall > 0) return 'END_NOSHADE';
+  return 'END_SHADE';
+}
+
+const ndc = new THREE.Vector2(), rc = new THREE.Raycaster();
+const dragPlane = new THREE.Plane(new V3(0, 1, 0), -DRAG_Y);
+const dragPt = new V3(), scrV = new V3();
+function toScreen(p) { scrV.copy(p).project(camera); return { x: (scrV.x + 1) / 2 * window.innerWidth, y: (1 - scrV.y) / 2 * window.innerHeight, z: scrV.z }; }
+function screenToDrag(x, y, out) {
+  ndc.set(x / window.innerWidth * 2 - 1, -(y / window.innerHeight) * 2 + 1);
+  rc.setFromCamera(ndc, camera);
+  const hit = rc.ray.intersectPlane(dragPlane, tmpV);
+  let dist = hit ? hit.distanceTo(camera.position) : DRAG_MAX_D;
+  dist = clamp(dist, DRAG_MIN_D, DRAG_MAX_D);
+  out.copy(rc.ray.direction).multiplyScalar(dist).add(camera.position);
+  if (out.x > HOUSE.x0 - 0.5 && out.z < HOUSE.z1 + 0.4 && rc.ray.direction.z < -0.05) {   // 家の上では壁に隠れないよう開いた正面の手前に浮かせる
+    const t = (HOUSE.z1 + 0.4 - camera.position.z) / rc.ray.direction.z;
+    out.copy(rc.ray.direction).multiplyScalar(t).add(camera.position);
+  }
+  out.x = clamp(out.x, -19, 9.5); out.z = clamp(out.z, -17, 10); out.y = clamp(out.y, 0.8, 10);
+  return out;
+}
+const downDir = new V3(0, -1, 0);
+function landingPoint(p) {
+  const o = new V3(clamp(p.x, -18, HOUSE.x0 - 0.6), 30, clamp(p.z, -16, 9.5));
+  rc.set(o, downDir);
+  const hits = rc.intersectObjects(landables, false);
+  if (hits.length) {
+    const h = hits[0];
+    const n = h.face ? h.face.normal.clone().transformDirection(h.object.matrixWorld) : UP.clone();
+    if (n.y < 0.2) n.copy(UP);
+    return { point: h.point.clone(), normal: n };
+  }
+  return { point: new V3(o.x, 0, o.z), normal: UP.clone() };
+}
+function heldQuat(p, out) {
+  const n = tmpV.copy(camera.position).sub(p).normalize().multiplyScalar(0.75).addScaledVector(UP, 0.65).normalize();
+  const r = new V3().setFromMatrixColumn(camera.matrixWorld, 0);
+  r.addScaledVector(n, -r.dot(n)).normalize();
+  const zA = new V3().crossVectors(r, n);
+  tmpM.makeBasis(r, n, zA);
+  return out.setFromRotationMatrix(tmpM);
+}
+
+/* ---------- 入力（タップとドラッグのみ） ---------- */
+let ptr = null;
+const cam = { yaw: 0, pitch: 0, yawT: 0, pitchT: 0, focus: new V3().copy(TGT0), zoom: 1, pan: new V3() };
+canvas.addEventListener('pointerdown', e => {
+  ensureAudio();
+  if (ptr) return;
+  ptr = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, t0: performance.now(), moved: false, patch: null, orbit: false, lx: e.clientX, ly: e.clientY };
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) { }
+  G.idle = 0;
+});
+canvas.addEventListener('pointermove', e => {
+  if (!ptr || e.pointerId !== ptr.id) return;
+  ptr.x = e.clientX; ptr.y = e.clientY;
+  if (!ptr.moved && Math.hypot(ptr.x - ptr.x0, ptr.y - ptr.y0) > DRAG_START_PX) { ptr.moved = true; onDragStart(); }
+  if (ptr.moved) onDragMove();
+  ptr.lx = ptr.x; ptr.ly = ptr.y;
+});
+function endPtr(e) {
+  if (!ptr || e.pointerId !== ptr.id) return;
+  ptr.x = e.clientX; ptr.y = e.clientY;
+  if (!ptr.moved) onTap(ptr.x, ptr.y); else onDragEnd();
+  ptr = null;
+}
+canvas.addEventListener('pointerup', endPtr);
+canvas.addEventListener('pointercancel', endPtr);
+
+function onDragStart() {
+  if (G.mode === 'PLAY') {
+    const p = pickPatch(ptr.x0, ptr.y0);              // 指を置いた位置にいちばん近い日なた
+    if (p) {
+      ptr.patch = p; p.state = 'PEELING'; p.t = 0; p.wiggle = 0;
+      p.from.p.copy(p.mesh.position); p.from.q.copy(p.mesh.quaternion); p.from.s.copy(p.mesh.scale);
+      screenToDrag(ptr.x, ptr.y, dragPt);
+      SND.peel(); logEv('peel', { patch: p.key, x0: ptr.x0 | 0, y0: ptr.y0 | 0 });
+      return;
+    }
+  }
+  if (G.mode.startsWith('END_') || G.mode === 'PLAY') ptr.orbit = true;   // 剥がす日なたが無いときはカメラを回す
+}
+function onDragMove() {
+  if (ptr.patch) {
+    screenToDrag(ptr.x, ptr.y, dragPt);
+    G.hover = classifyRelease(ptr.x / window.innerWidth, ptr.y / window.innerHeight, zones());
+  } else if (ptr.orbit) {
+    cam.yawT = clamp(cam.yawT - (ptr.x - ptr.lx) * 0.0035, -0.5, 0.5);
+    cam.pitchT = clamp(cam.pitchT + (ptr.y - ptr.ly) * 0.0025, -0.12, 0.22);
+  }
+}
+function onDragEnd() {
+  const p = ptr.patch;
+  G.hover = null;
+  if (!p) return;
+  const u = ptr.x / window.innerWidth, v = ptr.y / window.innerHeight, z = zones();
+  const st = classifyRelease(u, v, z);
+  logEv('release', { patch: p.key, u: +u.toFixed(3), v: +v.toFixed(3), uCat: +z.uCat.toFixed(3), uHall: +z.uHall.toFixed(3), state: st });
+  releaseTo(p, st, dragPt);
+}
+function releaseTo(p, st, at) {
+  if (p.state === 'PEELING') { p.peel = 1; }
+  if (st === 'ST_STACK') {
+    const k = G.pile++; p.dest = k;
+    const sc = 1 + LAYER.grow * k;
+    const toP = new V3(CUSH.x, CUSH_TOP + k * LAYER.h + LAYER.h / 2, CUSH.z);
+    const toQ = new THREE.Quaternion().setFromAxisAngle(UP, (k % 2 ? 1 : -1) * 0.05 * k);
+    const toS = new V3(LAYER.w * sc / p.w, LAYER.h / PATCH_T, LAYER.d * sc / p.d);
+    p.startFlight('FLY_STACK', toP, toQ, toS, FLY_T);
+  } else if (st === 'ST_HALL') {
+    const k = G.hall++; p.dest = k;
+    const sc = Math.min(1.35 / p.w, 0.85 / p.d);
+    const toP = new V3(HALL_SPOT.x + [0, 0.1, -0.08, 0.06][k], FLOOR_Y + 0.03 + k * 0.012, 2.0 + k * 0.85);
+    const toQ = new THREE.Quaternion().setFromAxisAngle(UP, [0.04, -0.06, 0.08, -0.03][k]);
+    p.startFlight('FLY_HALL', toP, toQ, new V3(sc, 1, sc), FLY_T + 0.1);
+  } else {
+    const k = G.road++; p.dest = k;
+    const L = landingPoint(at);
+    const qa = new THREE.Quaternion().setFromUnitVectors(UP, L.normal);
+    const qy = new THREE.Quaternion().setFromAxisAngle(UP, (rnd() - 0.5) * 1.2);
+    const toP = L.point.clone().addScaledVector(L.normal, PATCH_T / 2 + 0.01 + k * 0.012);
+    p.startFlight('FALLING', toP, qa.multiply(qy), new V3(1, 1, 1), FALL_T);
+    p.landN = L.normal.clone();
+  }
+  // 連鎖の第1段：家に入った昼の数 → 街の暗転目標と猫の暑さ
+  G.heat = G.pile + G.hall;
+  logEv('chain1', { pile: G.pile, hall: G.hall, road: G.road, heat: G.heat, phaseTarget: G.heat });
+}
+function onTap(x, y) {
+  ndc.set(x / window.innerWidth * 2 - 1, -(y / window.innerHeight) * 2 + 1);
+  rc.setFromCamera(ndc, camera);
+  // 空の太陽・月（結末のあと：もう一度 朝にする）
+  if (G.mode.startsWith('END_')) {
+    if (y < window.innerHeight * 0.16) { logEv('tapSky', { x: x | 0, y: y | 0 }); startReset(); return; }   // 空の帯
+    for (const body of [moon, sunBall]) {
+      if (!body.visible) continue;
+      const s = toScreen(body.position), sr = toScreen(tmpV.copy(body.position).add(new V3(0, 4, 0)));
+      const rpx = Math.max(60, Math.abs(sr.y - s.y) * 1.8);
+      if (Math.hypot(s.x - x, s.y - y) < rpx) { logEv('tapSky', { x: x | 0, y: y | 0 }); startReset(); return; }
+    }
+  }
+  // 猫
+  const cs = toScreen(tmpV.copy(catRoot.position).add(new V3(0, 0.45, 0)));
+  if (Math.hypot(cs.x - x, cs.y - y) < 85 && !['CORE_FREEZE', 'RESET'].includes(G.mode)) {
+    cat.earTw = 1; cat.flick = 1; SND.meow(); logEv('tapCat'); return;
+  }
+  // 日なた
+  const hits = rc.intersectObjects(patches.map(p => p.mesh), false);
+  if (hits.length) {
+    const p = hits[0].object.userData.patch;
+    if (p.state === 'ON_SPOT') { p.wiggle = 1; SND.jiggle(); }
+    else if (p.state === 'FALLEN') { p.splat = 0.6; SND.jiggle(); logEv('tapStuck', { patch: p.key }); }   // 貼り付いて動かない
+  }
+}
+
+/* ---------- 結末の連鎖 ---------- */
+function allSettled() { return patches.every(p => p.settled); }
+function startCatSeq(kind) {
+  cat.seq = kind; cat.mode = 'RISE'; cat.t = 0; setPose('stand', 0.7); cat.eyes = 0.6;
+  logEv('cat', { mode: 'RISE', heat: G.heat });
+}
+function startReset() {
+  setMode('RESET'); SND.morning();
+  patches.forEach(p => {
+    if (p.state === 'ON_SPOT') return;
+    p.startFlight('RETURN', p.spotPos, p.spotQuat, new V3(1, 1, 1), RETURN_T);
+  });
+  G.pile = 0; G.hall = 0; G.road = 0; G.heat = 0; G.landed = 0; G.ending = null;
+  cat.mode = 'POOF'; cat.t = 0;
+  cam.yawT = 0; cam.pitchT = 0;
+}
+function updateGame(dt) {
+  G.t += dt;
+  G.heatVis = damp(G.heatVis, G.landed + patches.filter(p => p.state === 'IN_HALL').length, 4, dt);
+  switch (G.mode) {
+    case 'PLAY': {
+      if (allSettled()) {
+        // 連鎖の第2段：全4枚が落ち着いた → 猫の暑さを判定
+        const heat = G.pile + G.hall;
+        logEv('chain2', { heat, pile: G.pile, hall: G.hall, road: G.road, predicted: decideEnding(G.pile, G.hall, G.road) });
+        if (G.road === 0 && heat >= 4) {
+          if (G.pile === 4) {
+            // 核の瞬間：真夜中の街と「凝縮された昼」を完成させてから止める
+            phaseP = 4; applyPhase(4); phaseApplied = 4;
+            pileVis.r = HALO_R[4]; pileVis.light = PILE_LIGHT[4]; pileVis.glow = 0; cat.pos.y = catSillY();
+            setMode('CORE_FREEZE'); SND.chime();
+          }
+          else setMode('HOT_PAUSE');
+        } else { setMode('DROP_PEEK'); cat.mode = 'PEEK'; cat.t = 0; }
+      }
+      break;
+    }
+    case 'CORE_FREEZE':                                      // 核の瞬間：1.5秒の静止
+      if (G.t >= CORE_FREEZE) { setMode('CAT_SEQ'); startCatSeq('core'); }
+      break;
+    case 'HOT_PAUSE':
+      if (G.t >= HOT_PAUSE) { setMode('CAT_SEQ'); startCatSeq('hot'); }
+      break;
+    case 'DROP_PEEK':
+      if (cat.mode === 'SLEEP' && G.t > 0.5) { G.ending = 'END_DROP'; setMode('END_DROP'); }
+      break;
+    case 'RESET':
+      if (patches.every(p => p.state === 'ON_SPOT') && cat.mode === 'SLEEP' && G.t > 1.0) setMode('PLAY');
+      break;
+  }
+}
+
+/* ---------- 日なたの更新 ---------- */
+function updatePatches(dt, frozen) {
+  const dk = phaseP / 4;
+  for (const p of patches) {
+    if (!frozen) p.t += dt;
+    const m = p.mesh;
+    let lightI = 0, emi = 0.5 + 0.8 * dk;
+    switch (p.state) {
+      case 'ON_SPOT': {
+        p.wiggle = damp(p.wiggle, 0, 6, dt);
+        lightI = 1.5 + 7 * dk;
+        emi += 0.12 * Math.sin(T * 3 + p.i * 1.7);
+        break;
+      }
+      case 'PEELING': {
+        const e = clamp(p.t / PEEL_T, 0, 1);
+        p.peel = easeOut(e); p.ripple = damp(p.ripple, 0, 10, dt);
+        const tp = tmpV.copy(p.from.p).lerp(dragPt, smooth(e) * 0.5); tp.y += Math.sin(e * Math.PI) * 0.4;
+        m.position.copy(tp);
+        lightI = 4;
+        if (e >= 1) { p.state = 'HELD'; p.t = 0; }
+        break;
+      }
+      case 'HELD': {
+        p.hb = clamp(p.t / BLEND_T, 0, 1);
+        m.position.x = damp(m.position.x, dragPt.x, 16, dt); m.position.y = damp(m.position.y, dragPt.y, 16, dt); m.position.z = damp(m.position.z, dragPt.z, 16, dt);
+        heldQuat(m.position, tmpQ);
+        m.quaternion.slerp(tmpQ, 1 - Math.exp(-10 * dt));
+        m.scale.x = damp(m.scale.x, 0.82, 8, dt); m.scale.y = damp(m.scale.y, 1, 8, dt); m.scale.z = damp(m.scale.z, 0.82, 8, dt);
+        lightI = 6;
+        break;
+      }
+      case 'FLY_STACK': case 'FLY_HALL': case 'FALLING': case 'RETURN': {
+        const e = clamp(p.t / p.dur, 0, 1);
+        const k = p.state === 'FALLING' ? easeIn(e) : smooth(e);
+        m.position.lerpVectors(p.from.p, p.to.p, k);
+        if (p.state !== 'FALLING') m.position.y += Math.sin(e * Math.PI) * (p.state === 'RETURN' ? 2.0 : 1.1);
+        m.quaternion.slerpQuaternions(p.from.q, p.to.q, k);
+        if (p.state === 'FALLING') { tmpQ.setFromAxisAngle(tmpV.set(1, 0, 0.4).normalize(), Math.sin(p.t * 13) * 0.45 * (1 - e)); m.quaternion.multiply(tmpQ); }
+        m.scale.lerpVectors(p.from.s, p.to.s, k);
+        p.peel = lerp(p.from.peel, 0, k); p.hb = lerp(p.from.hb, p.state === 'FALLING' ? 0.6 * (1 - e) : 0, k);
+        p.puff = lerp(p.from.puff, p.state === 'FLY_STACK' ? 0.02 : 0, k);
+        lightI = 5;
+        if (e >= 1) settlePatch(p);
+        break;
+      }
+      case 'STACKED':
+        p.puff = 0.02 + (frozen ? 0 : 0.004 * Math.sin(T * 2.2 + p.dest));
+        emi = 0.9 + 0.15 * p.dest; lightI = 0;
+        break;
+      case 'FALLEN':
+        p.splat = damp(p.splat, 0, 7, dt); lightI = 4 + 6 * dk; emi += 0.2;
+        break;
+      case 'IN_HALL':
+        lightI = 7; emi = 1.2;
+        break;
+    }
+    if (!frozen) p.deform(T);
+    p.mat.emissiveIntensity = emi;
+    const gv = p.state === 'ON_SPOT' || p.state === 'PEELING' || p.state === 'HELD' || p.state === 'FALLEN' || p.state === 'FALLING';
+    p.glints.visible = gv;
+    if (gv) {
+      p.glints.position.copy(m.position); p.glints.quaternion.copy(m.quaternion);
+      p.glints.children.forEach(g => {
+        const u = (T * 0.55 + g.userData.ph) % 1;
+        g.position.set(g.userData.ox, 0.1 + u * 0.6, g.userData.oz);
+        g.scale.setScalar(Math.max(0.001, Math.sin(u * Math.PI)) * (frozen ? 1 : 1));
+        g.rotation.y = T * 2.5 + g.userData.ph * 6;
+      });
+    }
+    p.light.intensity = damp(p.light.intensity, lightI, 8, dt);
+    p.light.position.copy(m.position).add(tmpV.set(0, 0.7, 0));
+  }
+}
+function settlePatch(p) {
+  const prev = p.state;
+  if (prev === 'FLY_STACK') { p.state = 'STACKED'; G.landed++; SND.stack(p.dest); cat.earTw = 1; }
+  else if (prev === 'FLY_HALL') { p.state = 'IN_HALL'; SND.hall(); }
+  else if (prev === 'FALLING') { p.state = 'FALLEN'; p.splat = 1; SND.fall(); }
+  else if (prev === 'RETURN') { p.reset(); return; }
+  p.t = 0;
+  logEv('settle', { patch: p.key, state: p.state, dest: p.dest });
+}
+
+/* ---------- 明かり・暗転・窓辺の光の更新 ---------- */
+function updateLights(dt, frozen) {
+  if (!frozen) {
+    const target = G.mode === 'RESET' ? 0 : G.heat;          // 家に入った昼の数だけ街が暗くなる
+    const rate = G.mode === 'RESET' ? 3.0 : 2.4;
+    if (phaseP < target) phaseP = Math.min(target, phaseP + rate * dt);
+    else if (phaseP > target) phaseP = Math.max(target, phaseP - rate * dt);
+  }
+  if (Math.abs(phaseP - phaseApplied) > 1e-4) { applyPhase(phaseP); phaseApplied = phaseP; }
+  // 剥がされた場所に明かりが点く
+  spotLamps.forEach((L, i) => {
+    const p = patches[i];
+    const want = p.state === 'ON_SPOT' || p.state === 'RETURN' ? 0 : 1;
+    if (want && L.on < 0.01 && !frozen) SND.lamp();
+    if (!frozen) L.on = damp(L.on, want, want ? 7 : 4, dt);
+    L.light.intensity = L.on * L.inten;
+    for (const [m, k] of L.mats) m.emissiveIntensity = L.on * k;
+  });
+  // 窓辺に重なった昼：明るさ・泡・座布団の光
+  const n = G.landed;
+  if (!frozen) {
+    pileVis.r = damp(pileVis.r, HALO_R[n], 5, dt);
+    pileVis.light = damp(pileVis.light, PILE_LIGHT[n], 5, dt);
+    const hv = G.hover === 'ST_STACK' ? 1 : 0;
+    pileVis.glow = damp(pileVis.glow, hv, 8, dt);
+  }
+  pileLight.intensity = pileVis.light + pileVis.glow * 4;
+  bubble.scale.set(pileVis.r, pileVis.r * 0.85, pileVis.r * 0.72);
+  bubbleMat.opacity = clamp(0.05 * n, 0, 0.2) + pileVis.glow * 0.08;
+  bubble.visible = pileVis.r > 0.05 || pileVis.glow > 0.02;
+  miniSun.visible = n >= 2; miniCloud.visible = n >= 3;
+  if (!frozen) miniSun.scale.setScalar(1 + 0.12 * Math.sin(T * 3));
+  M.cushion.emissiveIntensity = pileVis.glow * 0.5;
+  hallFloorGlow.emissiveIntensity = (G.hover === 'ST_HALL' ? 0.25 : 0) + 0.0;
+  // 結末のあとは空の月（太陽）がふくらんで「もう一度」を知らせる
+  const ending = G.mode.startsWith('END_');
+  const pulse = ending ? 1 + 0.1 * Math.sin(T * 4) : 1;
+  moon.scale.setScalar(pulse); sunHalo.scale.setScalar(pulse);
+  moon.lookAt(camera.position);
+}
+
+/* ---------- 猫の更新（状態変数を参照して進む） ---------- */
+function catSillY() { return CUSH_TOP + G.landed * LAYER.h + (G.landed > 0 ? 0.06 : 0); }
+const CAT_SILL = new V3(CUSH.x - 0.05, CUSH_TOP, CUSH.z + 0.02);
+const CAT_SILL_YAW = -2.2;
+cat.pos.copy(CAT_SILL); cat.yaw = CAT_SILL_YAW;
+function yawTo(dx, dz) { return Math.atan2(-dz, dx); }
+function turnYaw(cur, tgt, k, dt) { let d = tgt - cur; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return cur + d * (1 - Math.exp(-k * dt)); }
+function updateCat(dt, frozen) {
+  if (frozen) { applyCatPose(T, true); return; }
+  cat.t += dt;
+  cat.earTw = Math.max(0, cat.earTw - dt * 2.2); cat.flick = Math.max(0, cat.flick - dt * 1.5);
+  if (cat.poseT < 1) { cat.poseT = Math.min(1, cat.poseT + dt / cat.poseDur); poseLerp(cat.poseFrom, cat.poseTo, smooth(cat.poseT), cat.pose); }
+  const heat = G.heatVis;
+  switch (cat.mode) {
+    case 'SLEEP': {
+      cat.pos.x = damp(cat.pos.x, CAT_SILL.x, 6, dt); cat.pos.z = damp(cat.pos.z, CAT_SILL.z, 6, dt);
+      cat.pos.y = damp(cat.pos.y, catSillY(), 10, dt);
+      cat.yaw = turnYaw(cat.yaw, CAT_SILL_YAW, 4, dt);
+      cat.sweatAmt = damp(cat.sweatAmt, heat >= 2.5 ? 0.55 : 0, 3, dt);
+      cat.eyes = damp(cat.eyes, 0, 5, dt); cat.peek = damp(cat.peek, 0, 4, dt);
+      break;
+    }
+    case 'PEEK': {                                            // 落ちた昼のほうをちらっと見て、また眠る
+      const f = patches.find(p => p.state === 'FALLEN');
+      if (f) { let d = yawTo(f.mesh.position.x - cat.pos.x, f.mesh.position.z - cat.pos.z) - cat.yaw; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; cat.peekYaw = clamp(d, -1.1, 1.1); }
+      cat.peek = cat.t < 1.6 ? damp(cat.peek, 1, 5, dt) : damp(cat.peek, 0, 4, dt);
+      if (cat.t > 2.4) { cat.mode = 'SLEEP'; logEv('cat', { mode: 'SLEEP(stay)' }); }
+      break;
+    }
+    case 'RISE': {                                            // 汗をかいて立ち上がる
+      cat.sweatAmt = damp(cat.sweatAmt, 1, 6, dt);
+      cat.yaw = turnYaw(cat.yaw, -Math.PI / 2, 4, dt);
+      cat.pos.y = damp(cat.pos.y, catSillY(), 10, dt);
+      if (cat.t > 0.75) { cat.mode = 'WIPE'; cat.t = 0; SND.wipe(); logEv('cat', { mode: 'WIPE' }); }
+      break;
+    }
+    case 'WIPE': {                                            // 前足で汗を拭う
+      cat.wipe = cat.t < 0.9 ? damp(cat.wipe, 1, 10, dt) : damp(cat.wipe, 0, 10, dt);
+      if (cat.t > 0.45) cat.sweat.forEach((d, k) => { d.position.addScaledVector(tmpV.set(-0.6 + k * 0.3, 0.5, -0.5), dt * 1.6); });
+      if (cat.t > 1.2) {
+        cat.sweat.forEach(d => d.position.copy(d.userData.home)); cat.sweatAmt = 0.6; cat.wipe = 0;
+        cat.mode = 'HOP'; cat.t = 0; cat.hopFrom.copy(cat.pos); cat.hopTo.copy(HOP_PT); SND.hop(); logEv('cat', { mode: 'HOP' });
+      }
+      break;
+    }
+    case 'HOP': {                                             // 集めた昼を顧みず、床へ飛び降りる
+      const e = clamp(cat.t / 0.6, 0, 1);
+      cat.pos.lerpVectors(cat.hopFrom, cat.hopTo, e); cat.pos.y += Math.sin(e * Math.PI) * 0.7;
+      cat.yaw = turnYaw(cat.yaw, yawTo(cat.hopTo.x - cat.hopFrom.x, cat.hopTo.z - cat.hopFrom.z), 8, dt);
+      if (e >= 1) { SND.thud(); cat.mode = 'WALK'; cat.t = 0; cat.target = DOOR_PT; logEv('cat', { mode: 'WALK', to: 'DOOR' }); }
+      break;
+    }
+    case 'WALK': {
+      const tg = cat.target, dx = tg.x - cat.pos.x, dz = tg.z - cat.pos.z, dist = Math.hypot(dx, dz);
+      const st = Math.min(dist, CAT_V * dt);
+      if (dist > 1e-4) { cat.pos.x += dx / dist * st; cat.pos.z += dz / dist * st; cat.yaw = turnYaw(cat.yaw, yawTo(dx, dz), 8, dt); }
+      cat.pos.y = FLOOR_Y + Math.abs(Math.sin(cat.walkPh)) * 0.025;
+      const prevPh = cat.walkPh; cat.walkPh += dt * 9;
+      if (Math.floor(prevPh / Math.PI) !== Math.floor(cat.walkPh / Math.PI)) SND.step();
+      if (dist < 0.04) {
+        if (tg === DOOR_PT) {
+          // 連鎖の第3段：廊下（要素C）の状態を参照して行き先を決める
+          const hallLit = patches.some(p => p.state === 'IN_HALL');
+          logEv('chain3', { at: 'DOOR', hallLit });
+          if (hallLit) { cat.mode = 'RECOIL'; cat.t = 0; cat.hopFrom.copy(cat.pos); SND.recoil(); cat.eyes = 1; }
+          else { cat.target = HALL_SPOT; }
+        } else if (tg === HALL_SPOT) {
+          cat.mode = 'CURL'; cat.t = 0; setPose('curl', 1.0); logEv('cat', { mode: 'CURL', at: 'HALL_SHADE' });
+        }
+      }
+      break;
+    }
+    case 'RECOIL': {                                          // 日陰が昼で埋まっていた：飛びのいて、へたり込む
+      const e = clamp(cat.t / 0.45, 0, 1);
+      cat.pos.lerpVectors(cat.hopFrom, SPRAWL_PT, smooth(e)); cat.pos.y = FLOOR_Y + Math.sin(e * Math.PI) * 0.5;
+      cat.yaw = turnYaw(cat.yaw, yawTo(-0.4, 0.9), 6, dt);
+      if (e >= 1) { cat.mode = 'SPRAWL'; cat.t = 0; setPose('sprawl', 0.8); SND.sigh(); logEv('cat', { mode: 'SPRAWL' }); }
+      break;
+    }
+    case 'SPRAWL':
+      cat.sweatAmt = damp(cat.sweatAmt, 1, 4, dt); cat.eyes = damp(cat.eyes, 0.62, 3, dt);
+      if (cat.t > 0.9) { cat.mode = 'SPRAWL_DONE'; G.ending = 'END_NOSHADE'; setMode('END_NOSHADE'); }
+      break;
+    case 'SPRAWL_DONE':
+      cat.sweatAmt = 1; cat.eyes = 0.62;
+      break;
+    case 'CURL':                                              // 日陰で丸まる
+      cat.yaw = turnYaw(cat.yaw, yawTo(-0.6, 0.8), 3, dt);
+      cat.sweatAmt = damp(cat.sweatAmt, 0, 2, dt); cat.eyes = damp(cat.eyes, 0, 3, dt);
+      if (cat.t > 1.2) { cat.mode = 'CURL_DONE'; G.ending = 'END_SHADE'; setMode('END_SHADE'); }
+      break;
+    case 'CURL_DONE':
+      cat.sweatAmt = damp(cat.sweatAmt, 0, 2, dt);
+      break;
+    case 'POOF': {                                            // もう一度：窓辺へ戻る
+      const e = cat.t / 0.3;
+      if (e < 1) cat.pop = 1 - e;
+      else {
+        if (cat.pos.distanceTo(CAT_SILL) > 0.01) { cat.pos.copy(CAT_SILL); cat.yaw = CAT_SILL_YAW; cat.pose = Object.assign({}, POSES.curl); cat.poseT = 1; cat.sweatAmt = 0; cat.eyes = 0; cat.wipe = 0; cat.peek = 0; }
+        cat.pop = clamp((cat.t - 0.3) / 0.35, 0, 1);
+        if (cat.pop >= 1) { cat.mode = 'SLEEP'; }
+      }
+      break;
+    }
+  }
+  catRoot.position.copy(cat.pos);
+  catRoot.rotation.y = cat.yaw;
+  const pp = cat.mode === 'POOF' ? Math.max(0.001, cat.pop) : 1;
+  catRoot.scale.setScalar(pp);
+  applyCatPose(T, false);
+}
+
+/* ---------- ヒント ---------- */
+function updateHint(dt) {
+  const show = G.mode === 'PLAY' && !ptr && G.idle > 3.5 && patches.some(p => p.state === 'ON_SPOT');
+  let src = null;
+  if (show) { src = patches.find(p => p.state === 'ON_SPOT' && p.i === (G.hintI % 4)) || patches.find(p => p.state === 'ON_SPOT'); }
+  const dst = tmpV2.set(CUSH.x, catSillY() + 0.5, CUSH.z);
+  hintDots.forEach((m, i) => {
+    if (!src) { m.material.opacity = damp(m.material.opacity, 0, 6, dt); return; }
+    const s = ((T * 0.45 + i / hintDots.length) % 1);
+    const a = src.mesh.position;
+    m.position.set(lerp(a.x, dst.x, s), lerp(a.y, dst.y, s) + Math.sin(s * Math.PI) * 3.2, lerp(a.z, dst.z, s));
+    m.material.opacity = Math.sin(s * Math.PI) * 0.9;
+  });
+  if (show && Math.floor(T / 4) !== G._hintTick) { G._hintTick = Math.floor(T / 4); G.hintI++; }
+}
+
+/* ---------- カメラ（ドラッグで動き、結末では猫を追う） ---------- */
+const camOff = new V3(), camTgt = new V3();
+function updateCamera(dt, frozen) {
+  if (G.debugCam) { camera.position.fromArray(G.debugCam[0]); camera.lookAt(new V3().fromArray(G.debugCam[1])); return; }
+  if (frozen) return;
+  const want = tmpV.copy(TGT0);
+  let zoom = 1;
+  if (ptr && ptr.patch) { want.addScaledVector(tmpV2.copy(dragPt).sub(TGT0), 0.07); }
+  if (['CAT_SEQ', 'END_SHADE', 'END_NOSHADE', 'HOT_PAUSE'].includes(G.mode)) { want.lerp(cat.pos, 0.3); want.y += 0.9; zoom = 0.92; }
+  if (G.mode === 'END_DROP' || G.mode === 'DROP_PEEK') { const f = patches.find(p => p.state === 'FALLEN'); if (f) want.lerp(f.mesh.position, 0.2); want.y += 0.9; }
+  cam.focus.x = damp(cam.focus.x, want.x, 2.5, dt); cam.focus.y = damp(cam.focus.y, want.y, 2.5, dt); cam.focus.z = damp(cam.focus.z, want.z, 2.5, dt);
+  cam.zoom = damp(cam.zoom, zoom, 1.6, dt);
+  if (!(ptr && ptr.orbit)) { if (G.mode === 'PLAY' || G.mode === 'RESET') { cam.yawT = damp(cam.yawT, 0, 1.5, dt); cam.pitchT = damp(cam.pitchT, 0, 1.5, dt); } }
+  cam.yaw = damp(cam.yaw, cam.yawT, 6, dt); cam.pitch = damp(cam.pitch, cam.pitchT, 6, dt);
+  camOff.copy(CAM0).sub(TGT0).multiplyScalar(cam.zoom);
+  camOff.applyAxisAngle(UP, cam.yaw);
+  const side = tmpV2.set(1, 0, 0).applyAxisAngle(UP, cam.yaw);
+  camOff.applyAxisAngle(side, -cam.pitch);
+  camera.position.copy(cam.focus).add(camOff);
+  camera.lookAt(cam.focus);
+}
+
+/* ---------- 画面サイズ ---------- */
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.fov = clamp(2 * Math.atan(Math.tan(HFOV / 2) / camera.aspect) / DEG, 30, 80);
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+resize();
+
+/* ---------- メインループ ---------- */
+applyPhase(0); phaseApplied = 0;
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(DT_MAX, Math.max(0, (now - last) / 1000)); last = now;
+  const frozen = G.mode === 'CORE_FREEZE';
+  if (!frozen) T += dt;
+  if (!ptr) G.idle += dt;
+  updateGame(dt);
+  updatePatches(dt, frozen);
+  updateLights(dt, frozen);
+  updateCat(dt, frozen);
+  updateHint(dt);
+  updateCamera(dt, frozen);
+  if (G.mode === 'PLAY' && ptr && ptr.patch && G.hover === 'ST_FALL') {
+    const L = landingPoint(dragPt);
+    dropRing.position.copy(L.point).addScaledVector(L.normal, 0.03);
+    dropRing.quaternion.setFromUnitVectors(new V3(0, 0, 1), L.normal);
+    dropRing.material.opacity = damp(dropRing.material.opacity, 0.45, 10, dt);
+  } else dropRing.material.opacity = damp(dropRing.material.opacity, 0, 10, dt);
+  dropRing.visible = dropRing.material.opacity > 0.01;
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* ---------- 検証用アサーション（3つの具体的入力値 → 3つの到達状態） ---------- */
+function selfTest() {
+  const z = zones();
+  const cases = [
+    { u: 0.20, st: 'ST_FALL', end: 'END_DROP', cond: 'u < uCat', change: '4枚とも街に落ちて貼り付く・街は昼のまま・猫は窓辺で眠り続ける' },
+    { u: 0.65, st: 'ST_STACK', end: 'END_SHADE', cond: 'uCat ≤ u < uHall', change: '4枚が窓辺に重なる・街は真夜中・1.5秒静止のあと猫が廊下の日陰へ去る' },
+    { u: 0.95, st: 'ST_HALL', end: 'END_NOSHADE', cond: 'u ≥ uHall', change: '4枚が廊下の日陰を埋める・猫は行き場を失い部屋の真ん中でへたり込む' },
+  ];
+  const out = cases.map(c => {
+    const st = classifyRelease(c.u, 0.5, z);
+    const n = { pile: st === 'ST_STACK' ? 4 : 0, hall: st === 'ST_HALL' ? 4 : 0, road: st === 'ST_FALL' ? 4 : 0 };
+    const end = decideEnding(n.pile, n.hall, n.road);
+    const ok = st === c.st && end === c.end;
+    console.assert(ok, 'c91 selfTest', c.u, st, end);
+    return { u: c.u, cond: c.cond, uCat: +z.uCat.toFixed(3), uHall: +z.uHall.toFixed(3), state: st, ending: end, change: c.change, ok };
+  });
+  // 混在：1枚でも落ちたら END_DROP、落下なしで廊下に1枚でもあれば END_NOSHADE
+  console.assert(decideEnding(3, 0, 1) === 'END_DROP' && decideEnding(3, 1, 0) === 'END_NOSHADE' && decideEnding(4, 0, 0) === 'END_SHADE', 'c91 mixed');
+  return out;
+}
+window.__c91 = {
+  G, patches, cat, zones, classifyRelease, decideEnding, selfTest,
+  screenOf: i => toScreen(patches[i].mesh.position),
+  catScreen: () => toScreen(tmpV.copy(catRoot.position).add(new V3(0, 0.45, 0))),
+  skyScreen: () => { const b = moon.visible ? moon : sunBall; return toScreen(b.position); },
+  get mode() { return G.mode; },
+  get phase() { return phaseP; },
+  get bubbleR() { return pileVis.r; },
+  get lampsOn() { return spotLamps.map(L => +L.on.toFixed(2)); },
+};
+selfTest();
+
+/* =====================================================================
+   入力 → 到達状態の対応（検証トレース：TRACE.md に実測ログ）
+   発火条件式（指を離した横位置 u = clientX / 画面幅、uCat・uHall は現在のカメラで家の左端と廊下の仕切りを投影した値）
+     ST_FALL  : u < uCat              （静止カメラで uCat = 0.446。横画角64°固定のため 1194×834 と 1366×1024 で同値。ドラッグ中はカメラ追従で 0.42〜0.47）
+     ST_STACK : uCat ≤ u < uHall      （猫ゾーンは画面幅の約44%：広い領域）
+     ST_HALL  : u ≥ uHall             （静止カメラで uHall = 0.883。ドラッグ中 0.83〜0.91）
+   全4枚が落ち着いた時点の結末（家に入った昼 heat = pile + hall）
+     road > 0 または heat < 4 → END_DROP / road = 0 かつ heat ≥ 4 かつ hall > 0 → END_NOSHADE / pile = 4 → END_SHADE
+   (1) 最小側 u = 0.20 を4回 : 0.20 < uCat → ST_FALL ×4 → road=4, heat=0 → END_DROP（目標不成立・落下）
+       構造：4枚とも街の地面・屋根・水面に貼り付いて二度と剥がれない（タップで震えるだけ）。家に昼が入らないので街は昼のまま、
+             窓辺は空で猫は落ちた昼をちらっと見て眠り続ける。次の操作＝貼り付いた昼をタップ（震える）・空の太陽をタップ（やり直し）
+   (2) 中央 u = 0.65 を4回 : uCat ≤ 0.65 < uHall → ST_STACK ×4 → pile=4 → CORE_FREEZE 1.5秒 → END_SHADE（目標成立）
+       構造：窓辺に昼が4段重なり「昼の泡」が半径2.05mまで膨らむ。街は真夜中・4か所に明かり。静止のあと猫が汗を拭って立ち、
+             飛び降りて戸口で廊下を確かめ（日陰あり）奥の日陰で丸まる。次の操作＝猫タップ（しっぽ）・月タップ（やり直し）・ドラッグで視点
+   (3) 最大 u = 0.95 を4回 : 0.95 ≥ uHall → ST_HALL ×4 → hall=4, heat=4 → HOT_PAUSE → 戸口で hallLit=true → END_NOSHADE（目標不成立・制約違反）
+       構造：廊下の日陰が昼で埋まり、窓辺は空のまま街は真夜中。暑くなった猫は戸口で飛びのき、部屋の真ん中でへたり込んで
+             汗をかき続ける。次の操作＝猫タップ・月タップ（やり直し）・ドラッグで視点
+   連鎖：離した位置 u（入力）→ 日なた A の状態（STACKED / IN_HALL / FALLEN）→ 家の昼 heat と街の暗転目標・明かり B が発火
+         → 全4枚が落ち着いた時点で猫 C が heat を判定して立つ → 戸口で廊下 D（IN_HALL の有無）を参照して丸まる／へたり込む
+   自己監査（納品前レビュー）：1回
+   ===================================================================== */
+</script>
+</body>
+</html>
