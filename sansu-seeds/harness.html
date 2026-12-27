@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>？</title>
+  <style>
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0;
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      background: #cff2ff;
+      color: #185579;
+      font-family: "Hiragino Maru Gothic ProN", ui-rounded, "Hiragino Sans", "Noto Sans CJK JP", sans-serif;
+      font-weight: 800;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
+    }
+    header {
+      position: relative;
+      display: grid;
+      place-items: center;
+      height: clamp(46px, 6.25vh, 68px);
+      background: #278fca;
+      box-shadow: inset 0 -3px #147ab74d;
+      color: white;
+      font-size: clamp(22px, 3.15vh, 34px);
+      letter-spacing: .08em;
+      text-shadow: 0 2px #106fa5;
+    }
+    #progress {
+      position: absolute;
+      left: max(3.5vw, env(safe-area-inset-left));
+      display: flex;
+      align-items: center;
+      gap: .62em;
+    }
+    #progress i {
+      width: .55em;
+      height: .55em;
+      border-radius: 50%;
+      background: #ffffff59;
+    }
+    #progress .current {
+      background: #ffe04b;
+      transform: scale(1.48);
+      box-shadow: 0 1.5px #1175ad;
+    }
+    #progress .done { background: white; }
+    #stage { display: block; flex: 1; min-height: 0; width: 100%; }
+    #missing, #finish {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-content: center;
+      justify-items: center;
+    }
+    #missing { font-size: 14vmin; }
+    #finish {
+      top: clamp(46px, 6.25vh, 68px);
+      background: radial-gradient(ellipse, #f8ffff, #bdedff);
+    }
+    #finish svg { width: min(90vw, 94vh); overflow: visible; }
+    #finish use {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: burst .68s cubic-bezier(.17, .8, .26, 1.38) both;
+    }
+    @keyframes burst {
+      from { transform: translate(var(--x), var(--y)) rotate(-65deg) scale(0); }
+      to { transform: none; }
+    }
+    #again {
+      font: inherit;
+      font-size: clamp(23px, 4.2vmin, 48px);
+      letter-spacing: .08em;
+      color: #713b1b;
+      background: #ffdc53;
+      border: 4px solid #ffb526;
+      border-radius: 3em;
+      min-height: 64px;
+      padding: .5em 1.6em;
+      box-shadow: inset 0 5px #fff293, 0 7px #ed9421, 0 13px 0 #4daed833;
+      cursor: pointer;
+    }
+    #again:active { transform: translateY(5px) scale(.97); box-shadow: 0 2px #ed9421; }
+  </style>
+</head>
+<body>
+  <header hidden>
+    <div id="progress" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div id="title"></div>
+  </header>
+  <svg id="stage" viewBox="0 0 1000 720" hidden></svg>
+  <div id="missing" hidden>？</div>
+  <div id="finish" hidden>
+    <svg viewBox="0 0 700 310" aria-hidden="true">
+      <defs>
+        <g id="star" stroke-linejoin="round">
+          <path d="M0 -91 28 -32 92 -23 45 23 56 88 0 57 -56 88 -45 23 -92 -23 -28 -32Z"
+                fill="#ffbc28" stroke="#ef9323" stroke-width="16"/>
+          <path d="M0 -91 28 -32 92 -23 45 23 56 80 0 49 -56 80 -45 23 -92 -23 -28 -32Z"
+                fill="#ffdf45" stroke="#ffdf45" stroke-width="9"/>
+          <path d="M-58 -15 -20 -21 -3 -56" stroke="#fff798" stroke-width="12" fill="none" stroke-linecap="round"/>
+        </g>
+      </defs>
+      <g transform="translate(143 180) rotate(-16) scale(.76)">
+        <use href="#star" style="--x:240px;--y:25px"/>
+      </g>
+      <g transform="translate(557 180) rotate(16) scale(.76)">
+        <use href="#star" style="--x:-240px;--y:25px"/>
+      </g>
+      <g transform="translate(350 130) scale(1.12)">
+        <use href="#star" style="--x:0px;--y:85px"/>
+      </g>
+      <g transform="translate(70 42) scale(.21)">
+        <use href="#star" style="--x:1200px;--y:600px"/>
+      </g>
+      <g transform="translate(630 42) scale(.21)">
+        <use href="#star" style="--x:-1200px;--y:600px"/>
+      </g>
+    </svg>
+    <button type="button" id="again">もういちど</button>
+  </div>
+  <script>
+    "use strict";
+    const stage = document.getElementById("stage");
+    const header = document.querySelector("header");
+    const dots = document.querySelectorAll("#progress i");
+    const finish = document.getElementById("finish");
+    const id = new URLSearchParams(location.search).get("m");
+
+    function unavailable() {
+      document.getElementById("missing").hidden = false;
+    }
+
+    function play(puzzle) {
+      document.title = document.getElementById("title").textContent = puzzle.title;
+      header.hidden = false;
+      stage.removeAttribute("hidden");
+      finish.hidden = true;
+      const answers = [];
+      const seed = Math.floor(Math.random() * 4294967296);
+      let round, state = seed, active;
+
+      function rand(n) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        return Math.floor(state / 4294967296 * n);
+      }
+
+      const game = puzzle.mount(stage, {
+        rand,
+        pick: items => items[rand(items.length)],
+        firstAnswer(correct) {
+          if (active && answers[round] === undefined) answers[round] = correct;
+        },
+        roundDone() {
+          if (!active) return;
+          active = false;
+          dots[round].className = "done";
+          if (round < 2) {
+            start(round + 1);
+          } else {
+            game.destroy();
+            stage.setAttribute("hidden", "");
+            finish.hidden = false;
+          }
+        }
+      });
+
+      function start(index) {
+        round = index;
+        state = (seed + Math.imul(round, 0x9e3779b9)) >>> 0;
+        active = true;
+        dots.forEach((dot, i) => {
+          dot.className = i === round ? "current" : i < round ? "done" : "";
+        });
+        game.startRound(round);
+      }
+
+      document.getElementById("again").onclick = () => play(puzzle);
+      start(0);
+    }
+
+    if (id && /^[a-z][a-z0-9_]*$/.test(id)) {
+      const script = document.createElement("script");
+      script.src = "modules/" + id + ".js";
+      script.onerror = unavailable;
+      script.onload = () => {
+        const puzzle = window.SansuModules?.[id];
+        if (typeof puzzle?.mount === "function") play(puzzle);
+        else unavailable();
+      };
+      document.head.appendChild(script);
+    } else {
+      unavailable();
+    }
+  </script>
+</body>
+</html>
