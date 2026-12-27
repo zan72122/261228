@@ -1,0 +1,2699 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>&#x2328;</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    touch-action: none;
+    background: radial-gradient(circle at 50% 38%, #f6f0e4 0%, #dfd5c3 100%);
+  }
+  #stage {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+
+<script>
+(function loadThreeWithFallback() {
+  const primary = document.createElement('script');
+  primary.src = 'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js';
+  primary.onload = () => initKeyboardCleanupGame();
+  primary.onerror = () => {
+    const backup = document.createElement('script');
+    backup.src = 'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js';
+    backup.onload = () => initKeyboardCleanupGame();
+    document.head.appendChild(backup);
+  };
+  document.head.appendChild(primary);
+})();
+
+/* ============================================================================
+ * PURE STATE-TRANSITION EVALUATORS & CHAIN PROPAGATION RULES
+ * (Directly evaluates continuous user gesture parameters without fixed-mock merge)
+ * ============================================================================ */
+
+const GAME_CONSTANTS = Object.freeze({
+  ROWS: 4,
+  COLS: 12,
+  TOTAL_KEYS: 48,           // 24 NORMAL + 12 STUCK + 12 TREASURE = 48 keys
+  NORMAL_KEY_COUNT: 24,
+  STUCK_KEY_COUNT: 12,
+  TREASURE_KEY_COUNT: 12,
+  TOTAL_FRAGMENTS: 40,      // 10 STAR + 10 BUTTON + 10 COOKIE + 10 BRICK = 40 fragments
+  TOTAL_TREASURES: 12,      // 12 unique miniature 3D treasures under wiggling keys
+  DRAG_MIN_PX: 26,          // Minimum drag displacement (CSS px) to extract 1 keycap
+  REVERSE_CRUSH_NORM: -0.75,// Downward angle threshold ((-dy)/dist < -0.75 => reverse overload)
+  STUCK_OVERLOAD_VEL: 3.20, // Peak velocity (px/ms) that buckles spring on unloosened stuck key
+  OVERLOAD_FAIL_LIMIT: 6,   // >= 6 buckled springs => TERMINAL_OVERLOAD_BREAKDOWN (no auto-fix)
+  DROPPED_FAIL_LIMIT: 10    // >= 10 off-tray lost items => TERMINAL_OVERLOAD_BREAKDOWN (no auto-fix)
+});
+
+/**
+ * Evaluates a keycap pointer gesture directly from input coordinates/direction/velocity.
+ * Partitions the full valid input domain into mutually exclusive arrival state IDs:
+ *  - STATE_SEAL_LOOSENED_READY   (tap < 26px on sealed stuck key -> cracks seal, stays mounted)
+ *  - STATE_UNDER_THRESHOLD_MISS  (tap/micro-move < 26px on non-sealed key -> rebound miss, no auto-extract)
+ *  - STATE_OVERLOAD_SPRING_BUCKLED (drag >= 26px with reverse downward crush or extreme unloosened rip -> detaches keycap, buckles spring, ejects item off-tray without auto-correction)
+ *  - STATE_CLEAN_AXIS_EXTRACTED  (drag >= 26px within controlled angle & force -> detaches keycap to pile, preserves intact stem & spring, exposes collectible item)
+ */
+function evaluateKeyGestureTransition(input, unitContext) {
+  const dist = Number(input.dragDistPx) || 0;
+  const upNorm = Number(input.upwardNorm) || 0;
+  const peakVel = Number(input.peakVelocityPxMs) || 0;
+  const stuckSealed = Boolean(unitContext.isStuck && !unitContext.isLoosened);
+
+  if (dist < GAME_CONSTANTS.DRAG_MIN_PX) {
+    if (stuckSealed) {
+      return {
+        arrivalStateId: 'STATE_SEAL_LOOSENED_READY',
+        keyDetached: false,
+        nextKeyStatus: 'MOUNTED_LOOSENED',
+        nextSpringStatus: unitContext.springStatus || 'INTACT',
+        canResonate: true,
+        itemTransition: 'REMAIN_HIDDEN',
+         executableNextOps: ['DRAG_EXTRACT_CLEAN']
+      };
+    }
+    return {
+      arrivalStateId: 'STATE_UNDER_THRESHOLD_MISS',
+      keyDetached: false,
+      nextKeyStatus: unitContext.keyStatus || 'MOUNTED',
+      nextSpringStatus: unitContext.springStatus || 'INTACT',
+      canResonate: true,
+      itemTransition: 'REMAIN_HIDDEN',
+      executableNextOps: ['DRAG_EXTRACT_KEY', 'TAP_REBOUND']
+    };
+  }
+
+  // Every drag (dist >= 26px) ALWAYS detaches 1 keycap onto the desk pile.
+  // Direction & overload force determine whether the switch unit survives intact or buckles.
+  const isReverseCrush = upNorm < GAME_CONSTANTS.REVERSE_CRUSH_NORM;
+  const isUnloosenedOverloadRip = stuckSealed && peakVel >= GAME_CONSTANTS.STUCK_OVERLOAD_VEL;
+
+  if (isReverseCrush || isUnloosenedOverloadRip) {
+    return {
+      arrivalStateId: 'STATE_OVERLOAD_SPRING_BUCKLED',
+      keyDetached: true,
+      nextKeyStatus: 'DETACHED_STACKED',
+      nextSpringStatus: 'BUCKLED_OVERLOAD',
+      canResonate: false,
+      itemTransition: 'EJECT_LOST_OFF_TRAY',
+      executableNextOps: ['INSPECT_DAMAGED_AXIS', 'RESET_BOARD_ONLY_IF_LOCKED']
+    };
+  }
+
+  return {
+    arrivalStateId: 'STATE_CLEAN_AXIS_EXTRACTED',
+    keyDetached: true,
+    nextKeyStatus: 'DETACHED_STACKED',
+    nextSpringStatus: 'INTACT',
+    canResonate: true,
+    itemTransition: 'EXPOSE_COLLECTIBLE_READY',
+    executableNextOps: ['TAP_OR_SWEEP_COLLECTIBLE', 'TAP_BARE_AXIS_CHIME', 'TRIGGER_COLUMN_RESONANCE']
+  };
+}
+
+/**
+ * Evaluates a tap/drag gesture on an exposed fragment or miniature treasure.
+ */
+function evaluateCollectibleGestureTransition(input) {
+  const dist = Number(input.dragDistPx) || 0;
+  const trayAlign = Number(input.trayAlignment) || 0;
+
+  // Tap (< 26px) or drag/flick aligned generally toward the left tray / upward
+  if (dist < GAME_CONSTANTS.DRAG_MIN_PX || trayAlign >= -0.38) {
+    return {
+      arrivalStateId: 'ITEM_COLLECTED_IN_TRAY',
+      collected: true,
+      lostOffTray: false
+    };
+  }
+
+  // Deliberate reverse fling away from the tray off the right/front board edge (no auto-correction)
+  return {
+    arrivalStateId: 'ITEM_LOST_OFF_DESK_EDGE',
+    collected: false,
+    lostOffTray: true
+  };
+}
+
+/**
+ * Evaluates multi-stage progression (Stages 1..4) and exclusive session terminal states.
+ * Terminal arrival states NEVER merge failed/partial/master outcomes:
+ *  1) TERMINAL_OVERLOAD_BREAKDOWN   (Goal Unachieved / Failure without auto-correction)
+ *  2) TERMINAL_MASTER_CLEAN_COMPLETE (Goal Achieved A: 48 keys + 0 buckled + 40 fragments + 12 treasures)
+ *  3) TERMINAL_STANDARD_PARTIAL_CLEAN (Goal Achieved B: 48 keys + active items cleared, with minor drops/buckles below breakdown threshold)
+ */
+function evaluateBoardProgressionAndTerminal(metrics) {
+  const {
+    detachedKeys,
+    buckledSprings,
+    trayFragments,
+    trayTreasures,
+    lostItems,
+    activeExposedItems
+  } = metrics;
+
+  if (
+    buckledSprings >= GAME_CONSTANTS.OVERLOAD_FAIL_LIMIT ||
+    lostItems >= GAME_CONSTANTS.DROPPED_FAIL_LIMIT
+  ) {
+    return {
+      stageIndex: 4,
+      stageId: 'STAGE_4_RESOLUTION',
+      terminalStateId: 'TERMINAL_OVERLOAD_BREAKDOWN',
+      isTerminal: true,
+      goalAchieved: false,
+      boardLocked: true,
+      harmonicMode: false,
+      treasurePedestalRaised: false,
+      executableOps: ['ORBIT_3D_CAMERA', 'TAP_3D_RESET_PUCK']
+    };
+  }
+
+  if (detachedKeys === GAME_CONSTANTS.TOTAL_KEYS && activeExposedItems === 0) {
+    const allCollectedPerfect =
+      buckledSprings === 0 &&
+      lostItems === 0 &&
+      trayFragments === GAME_CONSTANTS.TOTAL_FRAGMENTS &&
+      trayTreasures === GAME_CONSTANTS.TOTAL_TREASURES;
+
+    if (allCollectedPerfect) {
+      return {
+        stageIndex: 4,
+        stageId: 'STAGE_4_RESOLUTION',
+        terminalStateId: 'TERMINAL_MASTER_CLEAN_COMPLETE',
+        isTerminal: true,
+        goalAchieved: true,
+        boardLocked: false,
+        harmonicMode: true,
+        treasurePedestalRaised: true,
+        executableOps: ['ORBIT_3D_CAMERA', 'PLAY_48_AXIS_SYNTH_CHIMES', 'TAP_3D_RESET_PUCK']
+      };
+    }
+
+    return {
+      stageIndex: 4,
+      stageId: 'STAGE_4_RESOLUTION',
+      terminalStateId: 'TERMINAL_STANDARD_PARTIAL_CLEAN',
+      isTerminal: true,
+      goalAchieved: true,
+      boardLocked: false,
+      harmonicMode: false,
+      treasurePedestalRaised: false,
+      executableOps: ['ORBIT_3D_CAMERA', 'TAP_INTACT_AXES_ONLY', 'TAP_3D_RESET_PUCK']
+    };
+  }
+
+  let stageIndex = 1;
+  let stageId = 'STAGE_1_OUTER_DISASSEMBLY';
+  if (detachedKeys >= 36) {
+    stageIndex = 3;
+    stageId = 'STAGE_3_FINAL_PRECISION_SWEEP';
+  } else if (detachedKeys >= 16) {
+    stageIndex = 2;
+    stageId = 'STAGE_2_DEEP_RESONANCE_CLEAN';
+  }
+
+  return {
+    stageIndex,
+    stageId,
+    terminalStateId: null,
+    isTerminal: false,
+    goalAchieved: false,
+    boardLocked: false,
+    harmonicMode: false,
+    treasurePedestalRaised: false,
+    executableOps: ['DRAG_KEYCAP', 'TAP_LOOSEN_STUCK', 'TAP_OR_SWEEP_COLLECTIBLE', 'ORBIT_3D_CAMERA']
+  };
+}
+
+/**
+ * Pure 2-Stage+ State Propagation Chain Engine (Element A -> Element B -> Element C):
+ *  Rule 1: KeycapUnit[i] becomes DETACHED_STACKED with INTACT spring (Element A)
+ *       -> Adjacent MOUNTED_STUCK neighbor checks count of exposed intact neighbors >= 2 (Element B)
+ *       -> Neighbor transitions automatically to MOUNTED_LOOSENED (Element C1).
+ *  Rule 2: All 4 KeycapUnits in column c become DETACHED_STACKED with INTACT springs (Element A)
+ *       -> ColumnSpringGroup[c] transitions IDLE -> RESONATING (Element B)
+ *       -> All exposed resting fragments in column c transition to RESONANCE_AUTO_COLLECTED into tray (Element C2).
+ */
+function evaluateStatePropagationChain(boardData, changedIndex) {
+  const rows = GAME_CONSTANTS.ROWS;
+  const cols = GAME_CONSTANTS.COLS;
+  const newlyLoosenedKeys = [];
+  const newlyResonatingCols = [];
+  const chainCollectedItems = [];
+
+  const r0 = Math.floor(changedIndex / cols);
+  const c0 = changedIndex % cols;
+
+  // Propagation Path 1: Neighbor Structural Seal Relief
+  const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+  for (const [dr, dc] of dirs) {
+    const nr = r0 + dr;
+    const nc = c0 + dc;
+    if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+    const nIdx = nr * cols + nc;
+    const neighbor = boardData.units[nIdx];
+    if (neighbor.isStuck && !neighbor.isLoosened && !neighbor.detached) {
+      let exposedIntactCount = 0;
+      for (const [dr2, dc2] of dirs) {
+        const rr = nr + dr2;
+        const cc = nc + dc2;
+        if (rr < 0 || rr >= rows || cc < 0 || cc >= cols) continue;
+        const adj = boardData.units[rr * cols + cc];
+        if (adj.detached && adj.springStatus === 'INTACT') {
+          exposedIntactCount++;
+        }
+      }
+      if (exposedIntactCount >= 2) {
+        neighbor.isLoosened = true;
+        neighbor.keyStatus = 'MOUNTED_LOOSENED';
+        newlyLoosenedKeys.push(nIdx);
+      }
+    }
+  }
+
+  // Propagation Path 2: 4-Switch Column Harmonic Spring Resonance -> Debris Launch to Tray
+  if (!boardData.resonatedCols[c0]) {
+    let allFourIntactExposed = true;
+    for (let r = 0; r < rows; r++) {
+      const u = boardData.units[r * cols + c0];
+      if (!u.detached || u.springStatus !== 'INTACT') {
+        allFourIntactExposed = false;
+        break;
+      }
+    }
+    if (allFourIntactExposed) {
+      boardData.resonatedCols[c0] = true;
+      newlyResonatingCols.push(c0);
+      for (const item of boardData.items) {
+        if (
+          item.category === 'FRAGMENT' &&
+          item.col === c0 &&
+          item.status === 'COLLECTIBLE_READY'
+        ) {
+          item.status = 'CHAIN_LAUNCHED_TO_TRAY';
+          chainCollectedItems.push(item.id);
+        }
+      }
+    }
+  }
+
+  return { newlyLoosenedKeys, newlyResonatingCols, chainCollectedItems };
+}
+
+/* ============================================================================
+ * AUTOMATED VERIFICATION ASSERTIONS (Requirement 4 Compliance)
+ * ============================================================================ */
+function runInteractiveStateAssertions() {
+  const baseNormalCtx = {
+    isStuck: false,
+    isLoosened: false,
+    keyStatus: 'MOUNTED',
+    springStatus: 'INTACT'
+  };
+
+  // 1) Minimum / Sub-threshold input value (dragDistPx = 5 < 26)
+  const inputMin = {
+    dragDistPx: 5,
+    dx: 2,
+    dy: -4.58,
+    upwardNorm: 0.916,
+    peakVelocityPxMs: 0.18
+  };
+  const res1 = evaluateKeyGestureTransition(inputMin, baseNormalCtx);
+
+  // 2) Mid-range valid controlled drag value (dragDistPx = 88, upwardNorm = +0.979)
+  const inputMid = {
+    dragDistPx: 88,
+    dx: 18,
+    dy: -86.14,
+    upwardNorm: 0.979,
+    peakVelocityPxMs: 1.05
+  };
+  const res2 = evaluateKeyGestureTransition(inputMid, baseNormalCtx);
+
+  // 3) Reverse-direction / overload input value (dragDistPx = 145, upwardNorm = -0.995)
+  const inputReverseOverload = {
+    dragDistPx: 145,
+    dx: 15,
+    dy: 144.22,
+    upwardNorm: -0.995,
+    peakVelocityPxMs: 3.45
+  };
+  const res3 = evaluateKeyGestureTransition(inputReverseOverload, baseNormalCtx);
+
+  console.assert(
+    res1.arrivalStateId === 'STATE_UNDER_THRESHOLD_MISS' && res1.keyDetached === false,
+    'Assertion 1 failed: Sub-threshold input must yield STATE_UNDER_THRESHOLD_MISS without auto-detaching.'
+  );
+  console.assert(
+    res2.arrivalStateId === 'STATE_CLEAN_AXIS_EXTRACTED' &&
+      res2.keyDetached === true &&
+      res2.nextSpringStatus === 'INTACT',
+    'Assertion 2 failed: Controlled upward drag must yield STATE_CLEAN_AXIS_EXTRACTED with intact spring.'
+  );
+  console.assert(
+    res3.arrivalStateId === 'STATE_OVERLOAD_SPRING_BUCKLED' &&
+      res3.keyDetached === true &&
+      res3.nextSpringStatus === 'BUCKLED_OVERLOAD' &&
+      res3.canResonate === false,
+    'Assertion 3 failed: Reverse overload drag must yield STATE_OVERLOAD_SPRING_BUCKLED without auto-correction.'
+  );
+
+  const uniqueStates = new Set([res1.arrivalStateId, res2.arrivalStateId, res3.arrivalStateId]);
+  console.assert(uniqueStates.size === 3, 'All 3 arrival state IDs must be mutually exclusive.');
+
+  // Verify 3 exclusive session terminal states
+  const termMaster = evaluateBoardProgressionAndTerminal({
+    detachedKeys: 48,
+    buckledSprings: 0,
+    trayFragments: 40,
+    trayTreasures: 12,
+    lostItems: 0,
+    activeExposedItems: 0
+  });
+  const termPartial = evaluateBoardProgressionAndTerminal({
+    detachedKeys: 48,
+    buckledSprings: 2,
+    trayFragments: 37,
+    trayTreasures: 11,
+    lostItems: 4,
+    activeExposedItems: 0
+  });
+  const termFail = evaluateBoardProgressionAndTerminal({
+    detachedKeys: 19,
+    buckledSprings: 6,
+    trayFragments: 8,
+    trayTreasures: 2,
+    lostItems: 6,
+    activeExposedItems: 3
+  });
+
+  console.assert(termMaster.terminalStateId === 'TERMINAL_MASTER_CLEAN_COMPLETE', 'Master terminal mismatch');
+  console.assert(termPartial.terminalStateId === 'TERMINAL_STANDARD_PARTIAL_CLEAN', 'Partial terminal mismatch');
+  console.assert(termFail.terminalStateId === 'TERMINAL_OVERLOAD_BREAKDOWN', 'Breakdown terminal mismatch');
+
+  window.__VERIFICATION_REPORT__ = {
+    passed: uniqueStates.size === 3 &&
+      termMaster.terminalStateId !== termPartial.terminalStateId &&
+      termPartial.terminalStateId !== termFail.terminalStateId,
+    cases: [
+      { input: inputMin, condition: 'dragDistPx < 26 && !(isStuck && !isLoosened)', result: res1 },
+      { input: inputMid, condition: 'dragDistPx >= 26 && upwardNorm >= -0.75 && !(stuckSealed && peakVelocityPxMs >= 3.2)', result: res2 },
+      { input: inputReverseOverload, condition: 'dragDistPx >= 26 && (upwardNorm < -0.75 || (stuckSealed && peakVelocityPxMs >= 3.2))', result: res3 }
+    ],
+    terminals: { termMaster, termPartial, termFail }
+  };
+}
+
+runInteractiveStateAssertions();
+
+/* ============================================================================
+ * TACTILE PROCEDURAL WEB AUDIO SYNTHESIZER (No external audio files)
+ * ============================================================================ */
+class TactileSoundEngine {
+  constructor() {
+    this.ctx = null;
+    this.lastStretchTick = 0;
+  }
+
+  unlock() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) this.ctx = new AudioCtx();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  }
+
+  playKeyPop(pitchScale = 1.0) {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(275 * pitchScale, now);
+    osc.frequency.exponentialRampToValueAtTime(88 * pitchScale, now + 0.085);
+
+    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.1);
+
+    // Crisp mechanical switch release click
+    const clickOsc = this.ctx.createOscillator();
+    const clickGain = this.ctx.createGain();
+    clickOsc.type = 'sine';
+    clickOsc.frequency.setValueAtTime(1450 * pitchScale, now);
+    clickOsc.frequency.exponentialRampToValueAtTime(520, now + 0.025);
+    clickGain.gain.setValueAtTime(0.11, now);
+    clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
+    clickOsc.connect(clickGain);
+    clickGain.connect(this.ctx.destination);
+    clickOsc.start(now);
+    clickOsc.stop(now + 0.035);
+  }
+
+  playPileClack() {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(640 + Math.random() * 220, now);
+    osc.frequency.exponentialRampToValueAtTime(240, now + 0.045);
+    gain.gain.setValueAtTime(0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.055);
+  }
+
+  playSealCrack() {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    [1180, 1760].forEach((freq, idx) => {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.022);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.55, now + idx * 0.022 + 0.04);
+      gain.gain.setValueAtTime(0.15, now + idx * 0.022);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.022 + 0.045);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now + idx * 0.022);
+      osc.stop(now + idx * 0.022 + 0.05);
+    });
+  }
+
+  playStickyStretch(ratio) {
+    if (!this.ctx) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastStretchTick < 65) return;
+    this.lastStretchTick = nowMs;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(220 + ratio * 240, now);
+    gain.gain.setValueAtTime(0.045, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.045);
+  }
+
+  playSpringBuckle() {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.linearRampToValueAtTime(145, now + 0.14);
+    osc.frequency.linearRampToValueAtTime(210, now + 0.24);
+    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.3);
+  }
+
+  playTrayPlink(isTreasure = false, countIndex = 0) {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (!isTreasure) {
+      const notes = [784, 880, 987.77, 1046.5, 1174.66, 1318.5];
+      const freq = notes[countIndex % notes.length];
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      gain.gain.setValueAtTime(0.13, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.15);
+    } else {
+      const chord = [1046.5, 1318.5, 1567.98, 2093.0];
+      chord.forEach((f, i) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, now + i * 0.045);
+        gain.gain.setValueAtTime(0.12, now + i * 0.045);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.045 + 0.32);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now + i * 0.045);
+        osc.stop(now + i * 0.045 + 0.34);
+      });
+    }
+  }
+
+  playColumnResonance() {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const arp = [523.25, 659.25, 783.99, 1046.5];
+    arp.forEach((f, idx) => {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, now + idx * 0.04);
+      gain.gain.setValueAtTime(0.11, now + idx * 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.04 + 0.25);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now + idx * 0.04);
+      osc.stop(now + idx * 0.04 + 0.27);
+    });
+  }
+
+  playAxisNote(index) {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const pentatonic = [261.63, 293.66, 329.63, 392.00, 440.00, 523.25, 587.33, 659.25, 783.99, 880.00, 1046.5, 1174.66];
+    const freq = pentatonic[index % pentatonic.length] * (1 + Math.floor(index / 24) * 0.5);
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, now);
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.26);
+  }
+}
+
+/* ============================================================================
+ * MAIN THREE.JS TRUE-3D GAME IMPLEMENTATION
+ * ============================================================================ */
+function initKeyboardCleanupGame() {
+  const container = document.getElementById('stage');
+  const sound = new TactileSoundEngine();
+
+  // 1. Renderer with PBR, Soft Shadows & ACES Tone Mapping
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xeae2d3);
+  scene.fog = new THREE.FogExp2(0xeae2d3, 0.012);
+
+  // True 3D PerspectiveCamera (never orthographic / never fixed)
+  const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 120);
+
+  // Procedural PBR Environment Map for realistic metallic springs, brass & clearcoat keycaps
+  try {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0xf5efe6);
+    const skyBox = new THREE.Mesh(
+      new THREE.SphereGeometry(20, 16, 12),
+      new THREE.MeshBasicMaterial({ color: 0xfffaf0, side: THREE.BackSide })
+    );
+    envScene.add(skyBox);
+    const studioPanel1 = new THREE.Mesh(
+      new THREE.PlaneGeometry(14, 10),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide })
+    );
+    studioPanel1.position.set(-8, 10, 8);
+    studioPanel1.lookAt(0, 0, 0);
+    envScene.add(studioPanel1);
+
+    const studioPanel2 = new THREE.Mesh(
+      new THREE.PlaneGeometry(12, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffe2b8, side: THREE.DoubleSide })
+    );
+    studioPanel2.position.set(10, 7, -6);
+    studioPanel2.lookAt(0, 0, 0);
+    envScene.add(studioPanel2);
+
+    const envRT = pmrem.fromScene(envScene, 0.04);
+    scene.environment = envRT.texture;
+    pmrem.dispose();
+  } catch (e) {
+    // Graceful fallback if PMREM unavailable
+  }
+
+  // Lighting Setup
+  const hemiLight = new THREE.HemisphereLight(0xfffdf8, 0xcab99f, 0.72);
+  hemiLight.position.set(0, 20, 0);
+  scene.add(hemiLight);
+
+  const mainSun = new THREE.DirectionalLight(0xfff7e8, 1.18);
+  mainSun.position.set(-7.5, 15.5, 9.5);
+  mainSun.castShadow = true;
+  mainSun.shadow.mapSize.width = 2048;
+  mainSun.shadow.mapSize.height = 2048;
+  mainSun.shadow.camera.near = 2;
+  mainSun.shadow.camera.far = 42;
+  mainSun.shadow.camera.left = -14;
+  mainSun.shadow.camera.right = 14;
+  mainSun.shadow.camera.top = 10;
+  mainSun.shadow.camera.bottom = -10;
+  mainSun.shadow.bias = -0.0005;
+  scene.add(mainSun);
+
+  const rimLight = new THREE.DirectionalLight(0xd9ecff, 0.45);
+  rimLight.position.set(9, 8, -9);
+  scene.add(rimLight);
+
+  const heroSpot = new THREE.SpotLight(0xffe09c, 0.0, 32, Math.PI / 4, 0.55, 1.2);
+  heroSpot.position.set(0, 14, 3);
+  scene.add(heroSpot);
+
+  // Procedural Oak Wood Texture (zero external image files, zero text)
+  function createWoodTexture() {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const g = c.getContext('2d');
+    g.fillStyle = '#d7b88e';
+    g.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 180; i++) {
+      const y = (i / 180) * 512;
+      g.fillStyle = i % 2 === 0 ? 'rgba(176, 134, 86, 0.14)' : 'rgba(238, 214, 178, 0.14)';
+      g.fillRect(0, y, 512, 2 + (i % 4));
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(3, 2);
+    return tex;
+  }
+
+  // Ground / Wooden Desk & Sage Desk Mat (real 3D extruded meshes)
+  const deskGroup = new THREE.Group();
+  scene.add(deskGroup);
+
+  const woodTex = createWoodTexture();
+  const deskMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(36, 1.4, 24),
+    new THREE.MeshStandardMaterial({ map: woodTex, roughness: 0.68, metalness: 0.04 })
+  );
+  deskMesh.position.set(0, -0.7, 0);
+  deskMesh.receiveShadow = true;
+  deskGroup.add(deskMesh);
+
+  function makeRoundedRectShape(w, h, r) {
+    const s = new THREE.Shape();
+    const x = -w / 2;
+    const y = -h / 2;
+    s.moveTo(x + r, y);
+    s.lineTo(x + w - r, y);
+    s.quadraticCurveTo(x + w, y, x + w, y + r);
+    s.lineTo(x + w, y + h - r);
+    s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    s.lineTo(x + r, y + h);
+    s.quadraticCurveTo(x, y + h, x, y + h - r);
+    s.lineTo(x, y + r);
+    s.quadraticCurveTo(x, y, x + r, y);
+    return s;
+  }
+
+  const matGeo = new THREE.ExtrudeGeometry(makeRoundedRectShape(24.4, 12.6, 0.85), {
+    depth: 0.1,
+    bevelEnabled: true,
+    bevelThickness: 0.03,
+    bevelSize: 0.04,
+    bevelSegments: 3
+  });
+  matGeo.rotateX(-Math.PI / 2);
+  const deskMatMesh = new THREE.Mesh(
+    matGeo,
+    new THREE.MeshStandardMaterial({ color: 0x92b3a4, roughness: 0.84, metalness: 0.03 })
+  );
+  deskMatMesh.position.set(0, 0.01, 0.2);
+  deskMatMesh.receiveShadow = true;
+  deskGroup.add(deskMatMesh);
+
+  // Right-side Keycap Landing Coaster Zone subtle stitched pad
+  const pilePadGeo = new THREE.ExtrudeGeometry(makeRoundedRectShape(5.2, 7.6, 0.55), {
+    depth: 0.04,
+    bevelEnabled: true,
+    bevelThickness: 0.015,
+    bevelSize: 0.02,
+    bevelSegments: 2
+  });
+  pilePadGeo.rotateX(-Math.PI / 2);
+  const pilePadMesh = new THREE.Mesh(
+    pilePadGeo,
+    new THREE.MeshStandardMaterial({ color: 0x80a293, roughness: 0.86, metalness: 0.02 })
+  );
+  pilePadMesh.position.set(8.65, 0.11, 0.45);
+  pilePadMesh.receiveShadow = true;
+  deskGroup.add(pilePadMesh);
+
+  // -------------------------------------------------------------------------
+  // 3D Physical Control Tokens on Desk Mat Corners (100% Symbol/Geometry, Zero Text)
+  // -------------------------------------------------------------------------
+  // 1) Reset Puck (Upper-Left): Wooden puck + embossed 3D circular arrow torus + cone head
+  const resetTokenGroup = new THREE.Group();
+  resetTokenGroup.position.set(-10.55, 0.14, -4.85);
+  scene.add(resetTokenGroup);
+
+  const resetBase = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.62, 0.68, 0.22, 28),
+    new THREE.MeshStandardMaterial({ color: 0xf4ece0, roughness: 0.35, metalness: 0.08 })
+  );
+  resetBase.position.y = 0.11;
+  resetBase.castShadow = true;
+  resetBase.receiveShadow = true;
+  resetTokenGroup.add(resetBase);
+
+  const resetArrowArc = new THREE.Mesh(
+    new THREE.TorusGeometry(0.3, 0.06, 12, 28, Math.PI * 1.48),
+    new THREE.MeshStandardMaterial({ color: 0xd96b52, roughness: 0.3, metalness: 0.2 })
+  );
+  resetArrowArc.rotation.x = -Math.PI / 2;
+  resetArrowArc.position.y = 0.24;
+  resetTokenGroup.add(resetArrowArc);
+
+  const resetArrowTip = new THREE.Mesh(
+    new THREE.ConeGeometry(0.13, 0.24, 12),
+    new THREE.MeshStandardMaterial({ color: 0xd96b52, roughness: 0.3, metalness: 0.2 })
+  );
+  resetArrowTip.rotation.z = -Math.PI / 2;
+  resetArrowTip.rotation.y = -0.25;
+  resetArrowTip.position.set(0.03, 0.24, 0.3);
+  resetTokenGroup.add(resetArrowTip);
+
+  const resetHitMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.8, 0.8, 0.5, 16),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  resetHitMesh.position.y = 0.22;
+  resetHitMesh.userData = { hitKind: 'RESET_TOKEN' };
+  resetTokenGroup.add(resetHitMesh);
+
+  // 2) Camera Perspective Preset Puck (Lower-Left): Brass ring + domed crystal lens mesh
+  const cameraTokenGroup = new THREE.Group();
+  cameraTokenGroup.position.set(-10.55, 0.14, 5.15);
+  scene.add(cameraTokenGroup);
+
+  const camPuckBase = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.62, 0.68, 0.22, 28),
+    new THREE.MeshStandardMaterial({ color: 0xd4ad5a, roughness: 0.25, metalness: 0.78 })
+  );
+  camPuckBase.position.y = 0.11;
+  camPuckBase.castShadow = true;
+  cameraTokenGroup.add(camPuckBase);
+
+  const camLensDome = new THREE.Mesh(
+    new THREE.SphereGeometry(0.34, 22, 16, 0, Math.PI * 2, 0, Math.PI * 0.52),
+    new THREE.MeshPhysicalMaterial({
+      color: 0x67b7dc,
+      roughness: 0.08,
+      metalness: 0.12,
+      clearcoat: 1.0
+    })
+  );
+  camLensDome.position.y = 0.2;
+  cameraTokenGroup.add(camLensDome);
+
+  const camLensRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.36, 0.045, 10, 24),
+    new THREE.MeshStandardMaterial({ color: 0x324654, roughness: 0.35, metalness: 0.65 })
+  );
+  camLensRing.rotation.x = Math.PI / 2;
+  camLensRing.position.y = 0.22;
+  cameraTokenGroup.add(camLensRing);
+
+  const cameraHitMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.8, 0.8, 0.5, 16),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  cameraHitMesh.position.y = 0.22;
+  cameraHitMesh.userData = { hitKind: 'CAMERA_TOKEN' };
+  cameraTokenGroup.add(cameraHitMesh);
+
+  // -------------------------------------------------------------------------
+  // Left Side: Dual Collector Tray (Treasure Velvet Showcase + Comical Fragment Basin)
+  // -------------------------------------------------------------------------
+  const TRAY_POS = new THREE.Vector3(-8.35, 0.12, 0.35);
+  const trayGroup = new THREE.Group();
+  trayGroup.position.copy(TRAY_POS);
+  scene.add(trayGroup);
+
+  const trayCeramicMat = new THREE.MeshStandardMaterial({ color: 0xf6f1e7, roughness: 0.32, metalness: 0.06 });
+  const trayBrassMat = new THREE.MeshStandardMaterial({ color: 0xd5af59, roughness: 0.24, metalness: 0.82 });
+  const velvetMat = new THREE.MeshStandardMaterial({ color: 0x263452, roughness: 0.92, metalness: 0.04 });
+
+  // Tray outer base & four walls
+  const trayFloor = new THREE.Mesh(new THREE.BoxGeometry(4.3, 0.18, 7.6), trayCeramicMat);
+  trayFloor.position.y = 0.09;
+  trayFloor.castShadow = true;
+  trayFloor.receiveShadow = true;
+  trayGroup.add(trayFloor);
+
+  const wallLongGeo = new THREE.BoxGeometry(0.24, 0.62, 7.6);
+  const wallShortGeo = new THREE.BoxGeometry(4.3, 0.62, 0.24);
+  const leftWall = new THREE.Mesh(wallLongGeo, trayCeramicMat);
+  leftWall.position.set(-2.03, 0.36, 0);
+  leftWall.castShadow = true;
+  trayGroup.add(leftWall);
+
+  const rightWall = new THREE.Mesh(wallLongGeo, trayCeramicMat);
+  rightWall.position.set(2.03, 0.36, 0);
+  rightWall.castShadow = true;
+  trayGroup.add(rightWall);
+
+  const backWall = new THREE.Mesh(wallShortGeo, trayCeramicMat);
+  backWall.position.set(0, 0.36, -3.68);
+  backWall.castShadow = true;
+  trayGroup.add(backWall);
+
+  const frontWall = new THREE.Mesh(wallShortGeo, trayCeramicMat);
+  frontWall.position.set(0, 0.36, 3.68);
+  frontWall.castShadow = true;
+  trayGroup.add(frontWall);
+
+  // Divider separating Upper Velvet Treasure Showcase (Z < -0.2) & Lower Fragment Bowl (Z > -0.2)
+  const dividerWall = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.52, 0.2), trayBrassMat);
+  dividerWall.position.set(0, 0.34, -0.25);
+  trayGroup.add(dividerWall);
+
+  // Upper Velvet Pedestal (physically elevates on TERMINAL_MASTER_CLEAN_COMPLETE!)
+  const velvetPedestalGroup = new THREE.Group();
+  velvetPedestalGroup.position.set(0, 0.18, -1.95);
+  trayGroup.add(velvetPedestalGroup);
+
+  const velvetCushion = new THREE.Mesh(new THREE.BoxGeometry(3.75, 0.18, 3.1), velvetMat);
+  velvetCushion.receiveShadow = true;
+  velvetPedestalGroup.add(velvetCushion);
+
+  // 12 Brass Gem Cradles & Illuminated Rim Pips (3 rows x 4 cols)
+  const treasureSlotPositionsLocal = [];
+  const treasureSlotPipMeshes = [];
+  const pipOffMat = new THREE.MeshStandardMaterial({ color: 0x4b556b, roughness: 0.5, metalness: 0.4 });
+  const pipOnMat = new THREE.MeshStandardMaterial({
+    color: 0xffdf7a,
+    emissive: 0xffb830,
+    emissiveIntensity: 0.75,
+    roughness: 0.2,
+    metalness: 0.5
+  });
+
+  for (let i = 0; i < 12; i++) {
+    const sr = Math.floor(i / 4);
+    const sc = i % 4;
+    const sx = (sc - 1.5) * 0.86;
+    const sz = (sr - 1.0) * 0.88;
+    treasureSlotPositionsLocal.push(new THREE.Vector3(sx, 0.22, sz));
+
+    const cradleRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.28, 0.032, 10, 20),
+      trayBrassMat
+    );
+    cradleRing.rotation.x = Math.PI / 2;
+    cradleRing.position.set(sx, 0.11, sz);
+    velvetPedestalGroup.add(cradleRing);
+
+    const pip = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), pipOffMat);
+    pip.position.set(sx, 0.13, sz - 0.33);
+    velvetPedestalGroup.add(pip);
+    treasureSlotPipMeshes.push(pip);
+  }
+
+  // Lower Fragment Basin Analog Fill Gauge Bar along front wall top (no text/numbers!)
+  const gaugeTrack = new THREE.Mesh(
+    new THREE.BoxGeometry(3.5, 0.08, 0.1),
+    new THREE.MeshStandardMaterial({ color: 0xd7cfc0, roughness: 0.6 })
+  );
+  gaugeTrack.position.set(0, 0.69, 3.68);
+  trayGroup.add(gaugeTrack);
+
+  const gaugeFillBar = new THREE.Mesh(
+    new THREE.BoxGeometry(3.46, 0.1, 0.12),
+    new THREE.MeshStandardMaterial({
+      color: 0x56c596,
+      emissive: 0x2a8f66,
+      emissiveIntensity: 0.35,
+      roughness: 0.25
+    })
+  );
+  gaugeFillBar.position.set(-1.73, 0.70, 3.68);
+  gaugeFillBar.scale.x = 0.001;
+  trayGroup.add(gaugeFillBar);
+
+  // -------------------------------------------------------------------------
+  // Center: The 10-Year 48-Key Mechanical Keyboard Chassis, Bezel Lamps & 48 Switches
+  // -------------------------------------------------------------------------
+  const keyboardRoot = new THREE.Group();
+  keyboardRoot.position.set(0.2, 0.11, 0.45);
+  scene.add(keyboardRoot);
+
+  const PITCH_X = 0.94;
+  const PITCH_Z = 0.94;
+  const KB_WIDTH = 12.25;
+  const KB_DEPTH = 5.15;
+
+  // Brushed Aluminum Mechanical Case
+  const caseMat = new THREE.MeshStandardMaterial({
+    color: 0xd8d4ca,
+    roughness: 0.32,
+    metalness: 0.62
+  });
+  const plateMat = new THREE.MeshStandardMaterial({
+    color: 0x2e3b43,
+    roughness: 0.48,
+    metalness: 0.55
+  });
+
+  const kbBaseMesh = new THREE.Mesh(new THREE.BoxGeometry(KB_WIDTH, 0.48, KB_DEPTH), caseMat);
+  kbBaseMesh.position.set(0, 0.24, 0);
+  kbBaseMesh.castShadow = true;
+  kbBaseMesh.receiveShadow = true;
+  keyboardRoot.add(kbBaseMesh);
+
+  // Recessed Dark Anodized Switch Plate
+  const switchPlateMesh = new THREE.Mesh(new THREE.BoxGeometry(11.45, 0.08, 4.05), plateMat);
+  switchPlateMesh.position.set(0, 0.49, 0.14);
+  switchPlateMesh.receiveShadow = true;
+  keyboardRoot.add(switchPlateMesh);
+
+  // Back Brass Accent Bar with 3 Glass-Dome Stage Lamps + 1 Mechanical Integrity Beacon
+  const topAccentBar = new THREE.Mesh(new THREE.BoxGeometry(11.45, 0.12, 0.48), trayBrassMat);
+  topAccentBar.position.set(0, 0.52, -2.18);
+  keyboardRoot.add(topAccentBar);
+
+  const stageLampMeshes = [];
+  for (let s = 0; s < 3; s++) {
+    const lampMat = new THREE.MeshPhysicalMaterial({
+      color: 0x55626b,
+      emissive: 0x000000,
+      emissiveIntensity: 0.0,
+      roughness: 0.12,
+      clearcoat: 1.0
+    });
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.13, 16, 12), lampMat);
+    lamp.position.set(-4.8 + s * 0.52, 0.61, -2.18);
+    keyboardRoot.add(lamp);
+    stageLampMeshes.push(lamp);
+  }
+
+  const faultBeaconMat = new THREE.MeshPhysicalMaterial({
+    color: 0x4fd291,
+    emissive: 0x1e8f58,
+    emissiveIntensity: 0.45,
+    roughness: 0.12,
+    clearcoat: 1.0
+  });
+  const faultBeaconMesh = new THREE.Mesh(new THREE.SphereGeometry(0.15, 16, 12), faultBeaconMat);
+  faultBeaconMesh.position.set(5.15, 0.62, -2.18);
+  keyboardRoot.add(faultBeaconMesh);
+
+  // -------------------------------------------------------------------------
+  // Shared True-3D Geometries for Switches, Coiled Springs & Hollow Keycaps
+  // -------------------------------------------------------------------------
+  // Helical Metal Coil Spring Curve (5.5 turns around stem post!)
+  class HelicalSpringCurve extends THREE.Curve {
+    constructor(radius, height, turns, crooked = false) {
+      super();
+      this.radius = radius;
+      this.height = height;
+      this.turns = turns;
+      this.crooked = crooked;
+    }
+    getPoint(t) {
+      const angle = t * Math.PI * 2 * this.turns;
+      let r = this.radius;
+      let ox = 0;
+      let oz = 0;
+      if (this.crooked) {
+        r = this.radius * (1.0 + Math.sin(t * 9.0) * 0.45);
+        ox = Math.pow(t, 1.4) * 0.22;
+        oz = Math.sin(t * 5.0) * 0.14;
+      }
+      const x = Math.cos(angle) * r + ox;
+      const z = Math.sin(angle) * r + oz;
+      const y = t * this.height;
+      return new THREE.Vector3(x, y, z);
+    }
+  }
+
+  const intactSpringGeo = new THREE.TubeGeometry(
+    new HelicalSpringCurve(0.155, 0.31, 5.25, false),
+    58,
+    0.019,
+    7,
+    false
+  );
+  const buckledSpringGeo = new THREE.TubeGeometry(
+    new HelicalSpringCurve(0.175, 0.52, 5.25, true),
+    58,
+    0.019,
+    7,
+    false
+  );
+
+  const springSteelMat = new THREE.MeshStandardMaterial({
+    color: 0xe6edf2,
+    roughness: 0.17,
+    metalness: 0.92
+  });
+  const buckledSpringMat = new THREE.MeshStandardMaterial({
+    color: 0xd9876c,
+    roughness: 0.28,
+    metalness: 0.85
+  });
+
+  const switchHousingLowerGeo = new THREE.BoxGeometry(0.58, 0.16, 0.58);
+  const switchHousingUpperGeo = new THREE.BoxGeometry(0.46, 0.11, 0.46);
+  const switchHousingMat = new THREE.MeshPhysicalMaterial({
+    color: 0x3b4852,
+    roughness: 0.26,
+    metalness: 0.15,
+    clearcoat: 0.4
+  });
+
+  const stemBarXGeo = new THREE.BoxGeometry(0.22, 0.22, 0.065);
+  const stemBarZGeo = new THREE.BoxGeometry(0.065, 0.22, 0.22);
+  const stemBaseCollarGeo = new THREE.CylinderGeometry(0.11, 0.12, 0.1, 14);
+
+  const stemMatNormal = new THREE.MeshStandardMaterial({ color: 0xe67f67, roughness: 0.34, metalness: 0.08 });
+  const stemMatStuck = new THREE.MeshStandardMaterial({ color: 0xe5a23c, roughness: 0.34, metalness: 0.08 });
+  const stemMatTreasure = new THREE.MeshStandardMaterial({ color: 0xf4cc4c, roughness: 0.22, metalness: 0.58 });
+
+  const diodeGeo = new THREE.SphereGeometry(0.042, 8, 8);
+  const diodeMat = new THREE.MeshStandardMaterial({
+    color: 0xa7f0dc,
+    emissive: 0x45c4a0,
+    emissiveIntensity: 0.35,
+    roughness: 0.2
+  });
+
+  // Detailed Keycap Geometry Builder (Tapered outer cap + Hollow inner cavity + Underside Cross-Socket + Ribs!)
+  const keyOuterTopGeo = new THREE.CylinderGeometry(0.47, 0.56, 0.36, 4);
+  keyOuterTopGeo.rotateY(Math.PI / 4);
+  const keyDishCapGeo = new THREE.BoxGeometry(0.62, 0.05, 0.62);
+  const keyCavityDarkGeo = new THREE.BoxGeometry(0.66, 0.04, 0.66);
+  const keyUndersideSocketGeo = new THREE.CylinderGeometry(0.12, 0.12, 0.26, 16);
+  const keyRibXGeo = new THREE.BoxGeometry(0.64, 0.16, 0.035);
+  const keyRibZGeo = new THREE.BoxGeometry(0.035, 0.16, 0.64);
+  const homingDotGeo = new THREE.SphereGeometry(0.045, 10, 8);
+
+  const cavityInnerMat = new THREE.MeshStandardMaterial({ color: 0x6f6b63, roughness: 0.65 });
+  const socketUndersideMat = new THREE.MeshStandardMaterial({ color: 0xfaf6ee, roughness: 0.4 });
+
+  const keyPaletteMats = {
+    alpha: new THREE.MeshPhysicalMaterial({ color: 0xf4efe3, roughness: 0.34, metalness: 0.03, clearcoat: 0.25 }),
+    mint: new THREE.MeshPhysicalMaterial({ color: 0x82bbb0, roughness: 0.34, metalness: 0.04, clearcoat: 0.25 }),
+    coral: new THREE.MeshPhysicalMaterial({ color: 0xe48870, roughness: 0.34, metalness: 0.04, clearcoat: 0.25 }),
+    mustard: new THREE.MeshPhysicalMaterial({ color: 0xebb95e, roughness: 0.34, metalness: 0.04, clearcoat: 0.25 }),
+    slate: new THREE.MeshPhysicalMaterial({ color: 0x698291, roughness: 0.36, metalness: 0.06, clearcoat: 0.25 })
+  };
+
+  // Translucent Candy-Amber Glaze Ring & Stretch Strand for Stuck Keys (clean, zero grotesque)
+  const amberSealMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffad3b,
+    emissive: 0xd97214,
+    emissiveIntensity: 0.16,
+    roughness: 0.12,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0.82,
+    clearcoat: 1.0
+  });
+  const sealRingGeo = new THREE.TorusGeometry(0.39, 0.055, 10, 24);
+  sealRingGeo.rotateX(Math.PI / 2);
+
+  // -------------------------------------------------------------------------
+  // Miniature 3D Builders for 40 Comical Fragments & 12 Hidden Treasures
+  // -------------------------------------------------------------------------
+  function buildStarExtrudeGeo(outerR, innerR, depth) {
+    const shape = new THREE.Shape();
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+      const x = Math.cos(a) * r;
+      const y = Math.sin(a) * r;
+      if (i === 0) shape.moveTo(x, y);
+      else shape.lineTo(x, y);
+    }
+    shape.closePath();
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth,
+      bevelEnabled: true,
+      bevelThickness: 0.015,
+      bevelSize: 0.015,
+      bevelSegments: 2
+    });
+    geo.center();
+    return geo;
+  }
+
+  const starSprinkleGeo = buildStarExtrudeGeo(0.14, 0.065, 0.05);
+
+  function createComicalFragmentMesh(typeIndex, variantIdx) {
+    const group = new THREE.Group();
+    if (typeIndex === 0) {
+      // 1) Star Sprinkle (星粒)
+      const colors = [0xffd95a, 0xff8fb8, 0x9ad9ff, 0xb89cff];
+      const m = new THREE.MeshStandardMaterial({
+        color: colors[variantIdx % colors.length],
+        roughness: 0.28,
+        metalness: 0.1
+      });
+      const mesh = new THREE.Mesh(starSprinkleGeo, m);
+      mesh.rotation.x = Math.PI / 2;
+      mesh.castShadow = true;
+      group.add(mesh);
+    } else if (typeIndex === 1) {
+      // 2) Mini Sewing Button (ミニボタン)
+      const colors = [0xf26d6d, 0x57b5e5, 0x62c49c, 0xf2a950];
+      const btnMat = new THREE.MeshStandardMaterial({
+        color: colors[variantIdx % colors.length],
+        roughness: 0.32
+      });
+      const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.045, 18), btnMat);
+      disc.castShadow = true;
+      group.add(disc);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.022, 8, 18), btnMat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.y = 0.018;
+      group.add(rim);
+      const holeMat = new THREE.MeshStandardMaterial({ color: 0x2c323d, roughness: 0.8 });
+      const holeGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.055, 8);
+      [[-0.04, -0.04], [0.04, -0.04], [-0.04, 0.04], [0.04, 0.04]].forEach(([hx, hz]) => {
+        const h = new THREE.Mesh(holeGeo, holeMat);
+        h.position.set(hx, 0.004, hz);
+        group.add(h);
+      });
+    } else if (typeIndex === 2) {
+      // 3) Cookie Crisp Wafer with Chocolate Chips (クッキー片)
+      const biscuitMat = new THREE.MeshStandardMaterial({ color: 0xdba05c, roughness: 0.72 });
+      const chipMat = new THREE.MeshStandardMaterial({ color: 0x4b2b18, roughness: 0.55 });
+      const wafer = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.135, 0.065, 7), biscuitMat);
+      wafer.castShadow = true;
+      group.add(wafer);
+      [[-0.045, 0.02], [0.05, -0.03], [0.01, 0.055]].forEach(([cx, cz]) => {
+        const chip = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 8), chipMat);
+        chip.position.set(cx, 0.034, cz);
+        group.add(chip);
+      });
+    } else {
+      // 4) Micro Toy Brick (小さな玩具ブロック)
+      const colors = [0x3bc4d9, 0x8fd94c, 0xff8552, 0x9e7bff];
+      const brickMat = new THREE.MeshPhysicalMaterial({
+        color: colors[variantIdx % colors.length],
+        roughness: 0.22,
+        clearcoat: 0.6
+      });
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.11, 0.13), brickMat);
+      body.castShadow = true;
+      group.add(body);
+      const studGeo = new THREE.CylinderGeometry(0.036, 0.036, 0.04, 12);
+      [-0.055, 0.055].forEach((sx) => {
+        const stud = new THREE.Mesh(studGeo, brickMat);
+        stud.position.set(sx, 0.072, 0);
+        group.add(stud);
+      });
+    }
+    return group;
+  }
+
+  function createTreasureMiniatureMesh(treasureIdx) {
+    const g = new THREE.Group();
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xffcf48, roughness: 0.18, metalness: 0.88 });
+    const silverMat = new THREE.MeshStandardMaterial({ color: 0xe6edf5, roughness: 0.18, metalness: 0.9 });
+    const rubyMat = new THREE.MeshPhysicalMaterial({ color: 0xf03a5f, roughness: 0.08, metalness: 0.12, clearcoat: 1.0 });
+    const emeraldMat = new THREE.MeshPhysicalMaterial({ color: 0x26c485, roughness: 0.1, metalness: 0.12, clearcoat: 1.0 });
+    const sapphireMat = new THREE.MeshPhysicalMaterial({ color: 0x3b86ff, roughness: 0.08, metalness: 0.15, clearcoat: 1.0 });
+
+    switch (treasureIdx % 12) {
+      case 0: { // Golden Crown
+        const base = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.14, 0.12, 16), goldMat);
+        g.add(base);
+        for (let i = 0; i < 5; i++) {
+          const a = (i / 5) * Math.PI * 2;
+          const spike = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.13, 8), goldMat);
+          spike.position.set(Math.cos(a) * 0.12, 0.12, Math.sin(a) * 0.12);
+          g.add(spike);
+        }
+        const gem = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 10), rubyMat);
+        gem.position.y = 0.12;
+        g.add(gem);
+        break;
+      }
+      case 1: { // Faceted Ruby Diamond
+        const ruby = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), rubyMat);
+        ruby.scale.set(1, 1.22, 1);
+        g.add(ruby);
+        break;
+      }
+      case 2: { // Mini Rubber Duck
+        const duckMat = new THREE.MeshStandardMaterial({ color: 0xffd639, roughness: 0.32 });
+        const beakMat = new THREE.MeshStandardMaterial({ color: 0xff7b29, roughness: 0.35 });
+        const body = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 12), duckMat);
+        body.scale.set(1.25, 0.88, 0.95);
+        g.add(body);
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.095, 14, 12), duckMat);
+        head.position.set(0.09, 0.12, 0);
+        g.add(head);
+        const beak = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.09, 10), beakMat);
+        beak.rotation.z = -Math.PI / 2;
+        beak.position.set(0.2, 0.11, 0);
+        g.add(beak);
+        break;
+      }
+      case 3: { // Antique Brass Skeleton Key
+        const bow = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.026, 10, 18), goldMat);
+        bow.rotation.x = Math.PI / 2;
+        bow.position.x = -0.11;
+        g.add(bow);
+        const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.24, 10), goldMat);
+        shaft.rotation.z = Math.PI / 2;
+        shaft.position.x = 0.05;
+        g.add(shaft);
+        const bit1 = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 0.08), goldMat);
+        bit1.position.set(0.12, 0, 0.045);
+        g.add(bit1);
+        break;
+      }
+      case 4: { // Gold Star Medal
+        const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.045, 20), goldMat);
+        g.add(disc);
+        const star = new THREE.Mesh(buildStarExtrudeGeo(0.11, 0.05, 0.03), sapphireMat);
+        star.rotation.x = Math.PI / 2;
+        star.position.y = 0.03;
+        g.add(star);
+        break;
+      }
+      case 5: { // Emerald Solitaire Ring
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.028, 10, 22), goldMat);
+        g.add(ring);
+        const stone = new THREE.Mesh(new THREE.OctahedronGeometry(0.08, 0), emeraldMat);
+        stone.position.y = 0.16;
+        g.add(stone);
+        break;
+      }
+      case 6: { // Rose Crystal Heart
+        const heartMat = new THREE.MeshPhysicalMaterial({ color: 0xff6fa5, roughness: 0.1, clearcoat: 1.0 });
+        const s1 = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 12), heartMat);
+        s1.position.set(-0.06, 0.05, 0);
+        const s2 = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 12), heartMat);
+        s2.position.set(0.06, 0.05, 0);
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(0.145, 0.2, 14), heartMat);
+        cone.rotation.x = Math.PI;
+        cone.position.y = -0.04;
+        g.add(s1, s2, cone);
+        break;
+      }
+      case 7: { // Silver Mini Bell
+        const dome = new THREE.Mesh(
+          new THREE.SphereGeometry(0.14, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.62),
+          silverMat
+        );
+        dome.position.y = -0.02;
+        g.add(dome);
+        const lip = new THREE.Mesh(new THREE.TorusGeometry(0.135, 0.022, 8, 20), silverMat);
+        lip.rotation.x = Math.PI / 2;
+        lip.position.y = -0.05;
+        g.add(lip);
+        const clapper = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 10), goldMat);
+        clapper.position.y = -0.09;
+        g.add(clapper);
+        break;
+      }
+      case 8: { // Mini Toy Rocket
+        const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf6f7fb, roughness: 0.25 });
+        const body = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.2, 14), whiteMat);
+        g.add(body);
+        const nose = new THREE.Mesh(new THREE.ConeGeometry(0.082, 0.12, 14), rubyMat);
+        nose.position.y = 0.16;
+        g.add(nose);
+        for (let i = 0; i < 3; i++) {
+          const a = (i / 3) * Math.PI * 2;
+          const fin = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.09, 0.08), rubyMat);
+          fin.position.set(Math.cos(a) * 0.09, -0.07, Math.sin(a) * 0.09);
+          fin.rotation.y = -a;
+          g.add(fin);
+        }
+        break;
+      }
+      case 9: { // Four-Leaf Clover Charm
+        for (let i = 0; i < 4; i++) {
+          const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+          const leaf = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.04, 12), emeraldMat);
+          leaf.position.set(Math.cos(a) * 0.085, 0, Math.sin(a) * 0.085);
+          g.add(leaf);
+        }
+        const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 10), goldMat);
+        pearl.position.y = 0.03;
+        g.add(pearl);
+        break;
+      }
+      case 10: { // Golden Acorn
+        const bronzeMat = new THREE.MeshStandardMaterial({ color: 0x9c6434, roughness: 0.35, metalness: 0.65 });
+        const nut = new THREE.Mesh(new THREE.SphereGeometry(0.12, 14, 12), goldMat);
+        nut.scale.set(0.95, 1.25, 0.95);
+        nut.position.y = -0.02;
+        g.add(nut);
+        const cap = new THREE.Mesh(
+          new THREE.SphereGeometry(0.132, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.48),
+          bronzeMat
+        );
+        cap.position.y = 0.04;
+        g.add(cap);
+        break;
+      }
+      default: { // Sapphire Hex Prism Crystal
+        const prism = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.2, 6), sapphireMat);
+        const topTip = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.1, 6), sapphireMat);
+        topTip.position.y = 0.15;
+        const botTip = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.1, 6), sapphireMat);
+        botTip.rotation.x = Math.PI;
+        botTip.position.y = -0.15;
+        g.add(prism, topTip, botTip);
+        break;
+      }
+    }
+
+    g.traverse((obj) => {
+      if (obj.isMesh) obj.castShadow = true;
+    });
+    return g;
+  }
+
+  // -------------------------------------------------------------------------
+  // Dynamic Board State Container & Construction (Exact Quantities: 48 / 40 / 12)
+  // -------------------------------------------------------------------------
+  const dynamicBoardGroup = new THREE.Group();
+  scene.add(dynamicBoardGroup);
+
+  const confettiGroup = new THREE.Group();
+  scene.add(confettiGroup);
+
+  // Camera Rig State (True 3D Perspective Camera with Dynamic Focus & Orbit)
+  const CAMERA_PRESETS = [
+    { azimuth: 0.0, elevation: 0.72, distance: 18.2, baseTarget: new THREE.Vector3(-0.1, 0.55, 0.35) },
+    { azimuth: 0.16, elevation: 0.44, distance: 11.4, baseTarget: new THREE.Vector3(0.2, 0.72, 0.55) },
+    { azimuth: -0.04, elevation: 1.02, distance: 21.4, baseTarget: new THREE.Vector3(0.0, 0.35, 0.35) }
+  ];
+
+  const camRig = {
+    presetIndex: 0,
+    azimuth: CAMERA_PRESETS[0].azimuth,
+    elevation: CAMERA_PRESETS[0].elevation,
+    distance: CAMERA_PRESETS[0].distance,
+    targetAzimuth: CAMERA_PRESETS[0].azimuth,
+    targetElevation: CAMERA_PRESETS[0].elevation,
+    targetDistance: CAMERA_PRESETS[0].distance,
+    lookAtPos: CAMERA_PRESETS[0].baseTarget.clone(),
+    targetLookAtPos: CAMERA_PRESETS[0].baseTarget.clone(),
+    focusBias: new THREE.Vector3()
+  };
+
+  let state = null;
+
+  function buildBoardSession() {
+    // Clear previous dynamic meshes
+    while (dynamicBoardGroup.children.length > 0) {
+      dynamicBoardGroup.remove(dynamicBoardGroup.children[0]);
+    }
+    while (confettiGroup.children.length > 0) {
+      confettiGroup.remove(confettiGroup.children[0]);
+    }
+
+    treasureSlotPipMeshes.forEach((p) => { p.material = pipOffMat; });
+    velvetPedestalGroup.position.y = 0.18;
+    gaugeFillBar.scale.x = 0.001;
+    gaugeFillBar.position.x = -1.73;
+    keyboardRoot.rotation.set(0, 0, 0);
+    heroSpot.intensity = 0.0;
+
+    // Deterministic, balanced distribution of 48 keys:
+    // 12 TREASURE keys + 12 STUCK keys + 24 NORMAL keys = 48 keys
+    const treasureIndices = [2, 7, 10, 13, 17, 21, 26, 30, 34, 37, 41, 45];
+    const stuckIndices = [1, 4, 9, 14, 19, 22, 25, 29, 32, 39, 42, 46];
+    const treasureSet = new Set(treasureIndices);
+    const stuckSet = new Set(stuckIndices);
+
+    // 40 Comical Fragments: assigned to all 24 Normal keys + all 12 Stuck keys + first 4 Treasure keys = 40!
+    const fragmentHostSet = new Set();
+    for (let i = 0; i < 48; i++) {
+      if (!treasureSet.has(i)) fragmentHostSet.add(i);
+    }
+    [2, 17, 26, 41].forEach((idx) => fragmentHostSet.add(idx));
+    // Verify exact count: 36 + 4 = 40
+
+    const units = [];
+    const items = [];
+    const keyHitMeshes = [];
+    const bareSwitchHitMeshes = [];
+    const collectibleHitMeshes = [];
+    const particles = [];
+
+    let treasureSeq = 0;
+    let fragmentSeq = 0;
+
+    for (let i = 0; i < GAME_CONSTANTS.TOTAL_KEYS; i++) {
+      const row = Math.floor(i / GAME_CONSTANTS.COLS);
+      const col = i % GAME_CONSTANTS.COLS;
+      const localX = (col - 5.5) * PITCH_X;
+      const localZ = (row - 1.5) * PITCH_Z + 0.14;
+      const worldBase = new THREE.Vector3(
+        keyboardRoot.position.x + localX,
+        keyboardRoot.position.y + 0.53,
+        keyboardRoot.position.z + localZ
+      );
+
+      const isTreasureKey = treasureSet.has(i);
+      const isStuckKey = stuckSet.has(i);
+
+      // 1) Switch Assembly (Housing + Sliding Stem + Helical Metal Spring + Buckled Spring Mesh)
+      const switchGroup = new THREE.Group();
+      switchGroup.position.copy(worldBase);
+      dynamicBoardGroup.add(switchGroup);
+
+      const lowerHousing = new THREE.Mesh(switchHousingLowerGeo, switchHousingMat);
+      lowerHousing.position.y = 0.08;
+      lowerHousing.castShadow = true;
+      lowerHousing.receiveShadow = true;
+      switchGroup.add(lowerHousing);
+
+      const upperHousing = new THREE.Mesh(switchHousingUpperGeo, switchHousingMat);
+      upperHousing.position.y = 0.20;
+      switchGroup.add(upperHousing);
+
+      const diode = new THREE.Mesh(diodeGeo, diodeMat);
+      diode.position.set(0, 0.25, -0.19);
+      switchGroup.add(diode);
+
+      // Coiled 3D Metal Spring wrapping around the stem
+      const intactSpringMesh = new THREE.Mesh(intactSpringGeo, springSteelMat);
+      intactSpringMesh.position.y = 0.22;
+      switchGroup.add(intactSpringMesh);
+
+      const buckledSpringMesh = new THREE.Mesh(buckledSpringGeo, buckledSpringMat);
+      buckledSpringMesh.position.y = 0.22;
+      buckledSpringMesh.visible = false;
+      switchGroup.add(buckledSpringMesh);
+
+      // Cross Stem Group
+      const stemGroup = new THREE.Group();
+      stemGroup.position.y = 0.42;
+      const sMat = isTreasureKey ? stemMatTreasure : (isStuckKey ? stemMatStuck : stemMatNormal);
+      const collar = new THREE.Mesh(stemBaseCollarGeo, sMat);
+      collar.position.y = -0.06;
+      const barX = new THREE.Mesh(stemBarXGeo, sMat);
+      const barZ = new THREE.Mesh(stemBarZGeo, sMat);
+      stemGroup.add(collar, barX, barZ);
+      switchGroup.add(stemGroup);
+
+      // Bare switch hit target (active once keycap is removed)
+      const bareHit = new THREE.Mesh(
+        new THREE.BoxGeometry(0.76, 0.55, 0.76),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      bareHit.position.y = 0.3;
+      bareHit.userData = { hitKind: 'BARE_SWITCH', unitIndex: i };
+      switchGroup.add(bareHit);
+      bareSwitchHitMeshes.push(bareHit);
+
+      // 2) Sculpted Hollow Keycap Assembly (with underside cross-socket & ribs!)
+      const keyGroup = new THREE.Group();
+      const restKeyPos = new THREE.Vector3(worldBase.x, worldBase.y + 0.58, worldBase.z);
+      keyGroup.position.copy(restKeyPos);
+      dynamicBoardGroup.add(keyGroup);
+
+      let capMat = keyPaletteMats.alpha;
+      if (col === 0 || col === 11) capMat = row === 0 ? keyPaletteMats.coral : keyPaletteMats.mint;
+      else if (row === 3 && (col === 5 || col === 6)) capMat = keyPaletteMats.mustard;
+      else if (row === 3 && (col <= 2 || col >= 9)) capMat = keyPaletteMats.slate;
+
+      const outerShell = new THREE.Mesh(keyOuterTopGeo, capMat);
+      outerShell.castShadow = true;
+      outerShell.receiveShadow = true;
+      keyGroup.add(outerShell);
+
+      const topDish = new THREE.Mesh(keyDishCapGeo, capMat);
+      topDish.position.y = 0.175;
+      keyGroup.add(topDish);
+
+      // Tactile geometric homing pip on center home keys (zero letters/numbers!)
+      if (row === 1 && (col === 4 || col === 7)) {
+        const pip = new THREE.Mesh(homingDotGeo, socketUndersideMat);
+        pip.position.set(0, 0.205, 0.12);
+        keyGroup.add(pip);
+      }
+
+      // Underside interior cavity, cross-mount socket & orthogonal ribs (visible when lifted/flipped!)
+      const cavityInner = new THREE.Mesh(keyCavityDarkGeo, cavityInnerMat);
+      cavityInner.position.y = -0.155;
+      keyGroup.add(cavityInner);
+
+      const socketPost = new THREE.Mesh(keyUndersideSocketGeo, socketUndersideMat);
+      socketPost.position.y = -0.06;
+      keyGroup.add(socketPost);
+
+      const ribX = new THREE.Mesh(keyRibXGeo, socketUndersideMat);
+      ribX.position.y = -0.08;
+      const ribZ = new THREE.Mesh(keyRibZGeo, socketUndersideMat);
+      ribZ.position.y = -0.08;
+      keyGroup.add(ribZ, ribX);
+
+      // Invisible generous touch hit box attached to keyGroup
+      const keyHitBox = new THREE.Mesh(
+        new THREE.BoxGeometry(0.88, 0.56, 0.88),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      keyHitBox.userData = { hitKind: 'KEYCAP', unitIndex: i };
+      keyGroup.add(keyHitBox);
+      keyHitMeshes.push(keyHitBox);
+
+      // Translucent Candy-Amber Glaze Ring & Elastic Tether for Stuck Keys
+      let sealRingMesh = null;
+      let stretchTetherMesh = null;
+      if (isStuckKey) {
+        sealRingMesh = new THREE.Mesh(sealRingGeo, amberSealMat);
+        sealRingMesh.position.set(worldBase.x, worldBase.y + 0.36, worldBase.z);
+        dynamicBoardGroup.add(sealRingMesh);
+
+        stretchTetherMesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.16, 0.24, 1.0, 12),
+          amberSealMat
+        );
+        stretchTetherMesh.position.set(worldBase.x, worldBase.y + 0.4, worldBase.z);
+        stretchTetherMesh.visible = false;
+        dynamicBoardGroup.add(stretchTetherMesh);
+      }
+
+      const hostedItemIds = [];
+
+      // 3) Hidden Treasure under Wiggling Key (12 total)
+      if (isTreasureKey) {
+        const tIdx = treasureSeq++;
+        const tMesh = createTreasureMiniatureMesh(tIdx);
+        tMesh.position.set(worldBase.x, worldBase.y + 0.26, worldBase.z);
+        tMesh.scale.setScalar(0.75);
+        tMesh.visible = false;
+        dynamicBoardGroup.add(tMesh);
+
+        const hitSphere = new THREE.Mesh(
+          new THREE.SphereGeometry(0.46, 10, 10),
+          new THREE.MeshBasicMaterial({ visible: false })
+        );
+        const itemId = items.length;
+        hitSphere.userData = { hitKind: 'COLLECTIBLE', itemId };
+        tMesh.add(hitSphere);
+        collectibleHitMeshes.push(hitSphere);
+
+        items.push({
+          id: itemId,
+          category: 'TREASURE',
+          treasureSlotIndex: tIdx,
+          unitIndex: i,
+          row,
+          col,
+          status: 'HIDDEN_UNDER_KEY',
+          mesh: tMesh,
+          hitMesh: hitSphere,
+          basePos: new THREE.Vector3(worldBase.x, worldBase.y + 0.72, worldBase.z),
+          flight: null,
+          hoverPhase: Math.random() * Math.PI * 2
+        });
+        hostedItemIds.push(itemId);
+      }
+
+      // 4) Comical Fragment wedged in switch recess (40 total)
+      if (fragmentHostSet.has(i)) {
+        const fSeq = fragmentSeq++;
+        const fType = fSeq % 4; // Exact 10 of each of the 4 comical object types!
+        const fMesh = createComicalFragmentMesh(fType, Math.floor(fSeq / 4));
+        const offsetAngle = (fSeq * 1.9) % (Math.PI * 2);
+        const restOffsetX = Math.cos(offsetAngle) * 0.24;
+        const restOffsetZ = Math.sin(offsetAngle) * 0.24;
+        fMesh.position.set(worldBase.x + restOffsetX, worldBase.y + 0.16, worldBase.z + restOffsetZ);
+        fMesh.rotation.set(Math.random() * 0.5, Math.random() * Math.PI * 2, Math.random() * 0.5);
+        fMesh.visible = false;
+        dynamicBoardGroup.add(fMesh);
+
+        const hitSphere = new THREE.Mesh(
+          new THREE.SphereGeometry(0.45, 10, 10),
+          new THREE.MeshBasicMaterial({ visible: false })
+        );
+        const itemId = items.length;
+        hitSphere.userData = { hitKind: 'COLLECTIBLE', itemId };
+        fMesh.add(hitSphere);
+        collectibleHitMeshes.push(hitSphere);
+
+        items.push({
+          id: itemId,
+          category: 'FRAGMENT',
+          fragmentType: fType,
+          unitIndex: i,
+          row,
+          col,
+          status: 'HIDDEN_UNDER_KEY',
+          mesh: fMesh,
+          hitMesh: hitSphere,
+          basePos: new THREE.Vector3(worldBase.x + restOffsetX * 1.25, worldBase.y + 0.27, worldBase.z + restOffsetZ * 1.25),
+          flight: null,
+          hoverPhase: Math.random() * Math.PI * 2
+        });
+        hostedItemIds.push(itemId);
+      }
+
+      units.push({
+        index: i,
+        row,
+        col,
+        isStuck: isStuckKey,
+        isLoosened: false,
+        isTreasure: isTreasureKey,
+        detached: false,
+        keyStatus: isStuckKey ? 'MOUNTED_STUCK' : 'MOUNTED',
+        springStatus: 'INTACT',
+        canResonate: true,
+        worldBase,
+        restKeyPos,
+        keyGroup,
+        keyHitBox,
+        switchGroup,
+        stemGroup,
+        intactSpringMesh,
+        buckledSpringMesh,
+        sealRingMesh,
+        stretchTetherMesh,
+        hostedItemIds,
+        wigglePhase: Math.random() * Math.PI * 2,
+        wiggleTimer: 0.4 + Math.random() * 1.5,
+        springBounceVel: 0,
+        springCompression: 0.14, // slightly compressed while keycap is mounted
+        keyFlight: null
+      });
+    }
+
+    state = {
+      units,
+      items,
+      keyHitMeshes,
+      bareSwitchHitMeshes,
+      collectibleHitMeshes,
+      particles,
+      resonatedCols: new Array(GAME_CONSTANTS.COLS).fill(false),
+      colResonanceWave: new Array(GAME_CONSTANTS.COLS).fill(0),
+      detachedKeys: 0,
+      buckledSprings: 0,
+      trayFragments: 0,
+      trayTreasures: 0,
+      lostItems: 0,
+      pileIndex: 0,
+      stageIndex: 1,
+      stageId: 'STAGE_1_OUTER_DISASSEMBLY',
+      terminalStateId: null,
+      isTerminal: false,
+      boardLocked: false,
+      harmonicMode: false,
+      treasurePedestalRaised: false,
+      lastTransitionLog: null
+    };
+
+    updateIndicators();
+  }
+
+  // -------------------------------------------------------------------------
+  // Visual Progress & Stage Indicators (Pure 3D Lamps & Gauges - Zero Text!)
+  // -------------------------------------------------------------------------
+  function countActiveExposedItems() {
+    let count = 0;
+    for (const item of state.items) {
+      if (item.status === 'COLLECTIBLE_READY' || item.status === 'IN_FLIGHT_TO_TRAY' || item.status === 'CHAIN_LAUNCHED_TO_TRAY') {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  function updateIndicators() {
+    const evalRes = evaluateBoardProgressionAndTerminal({
+      detachedKeys: state.detachedKeys,
+      buckledSprings: state.buckledSprings,
+      trayFragments: state.trayFragments,
+      trayTreasures: state.trayTreasures,
+      lostItems: state.lostItems,
+      activeExposedItems: countActiveExposedItems()
+    });
+
+    const prevStage = state.stageIndex;
+    const wasTerminal = state.isTerminal;
+
+    state.stageIndex = evalRes.stageIndex;
+    state.stageId = evalRes.stageId;
+    state.terminalStateId = evalRes.terminalStateId;
+    state.isTerminal = evalRes.isTerminal;
+    state.boardLocked = evalRes.boardLocked;
+    state.harmonicMode = evalRes.harmonicMode;
+    state.treasurePedestalRaised = evalRes.treasurePedestalRaised;
+
+    // 3 Glass-Dome Stage Lamps on Top Bezel
+    for (let s = 0; s < 3; s++) {
+      const lit = state.stageIndex > s + 1 || (state.stageIndex === s + 1 && state.detachedKeys > 0) || state.harmonicMode;
+      const mat = stageLampMeshes[s].material;
+      if (state.terminalStateId === 'TERMINAL_OVERLOAD_BREAKDOWN') {
+        mat.color.setHex(0xd9534f);
+        mat.emissive.setHex(0xb52b27);
+        mat.emissiveIntensity = 0.65;
+      } else if (state.harmonicMode) {
+        mat.color.setHex(0xffe066);
+        mat.emissive.setHex(0xffae19);
+        mat.emissiveIntensity = 0.9;
+      } else if (lit) {
+        mat.color.setHex(0x63dfb0);
+        mat.emissive.setHex(0x23a877);
+        mat.emissiveIntensity = 0.65;
+      } else {
+        mat.color.setHex(0x55626b);
+        mat.emissive.setHex(0x000000);
+        mat.emissiveIntensity = 0.0;
+      }
+    }
+
+    // Status / Fault Beacon on Right Bezel
+    if (state.terminalStateId === 'TERMINAL_OVERLOAD_BREAKDOWN') {
+      faultBeaconMat.color.setHex(0xff4d4d);
+      faultBeaconMat.emissive.setHex(0xd61f1f);
+      faultBeaconMat.emissiveIntensity = 1.1;
+    } else if (state.buckledSprings > 0 || state.lostItems > 0) {
+      faultBeaconMat.color.setHex(0xffb347);
+      faultBeaconMat.emissive.setHex(0xd97818);
+      faultBeaconMat.emissiveIntensity = 0.7;
+    } else {
+      faultBeaconMat.color.setHex(0x4fd291);
+      faultBeaconMat.emissive.setHex(0x1e8f58);
+      faultBeaconMat.emissiveIntensity = 0.45;
+    }
+
+    // Analog Fragment Gauge Fill Bar on Tray
+    const fillRatio = Math.max(0.001, Math.min(1.0, state.trayFragments / GAME_CONSTANTS.TOTAL_FRAGMENTS));
+    gaugeFillBar.scale.x = fillRatio;
+    gaugeFillBar.position.x = -1.73 + (3.46 * fillRatio) * 0.5;
+
+    // Dynamic 3D Camera Framing Shift on Stage Progression & Terminal Resolution
+    if (state.stageIndex !== prevStage && !state.isTerminal) {
+      if (state.stageIndex === 2) {
+        camRig.targetDistance = 18.8;
+        camRig.targetElevation = 0.75;
+      } else if (state.stageIndex === 3) {
+        camRig.targetDistance = 17.6;
+        camRig.targetElevation = 0.68;
+      }
+    }
+
+    if (state.isTerminal && !wasTerminal) {
+      onEnterTerminalState(state.terminalStateId);
+    }
+  }
+
+  function spawnSealCrackSparkles(pos) {
+    for (let k = 0; k < 7; k++) {
+      const a = (k / 7) * Math.PI * 2 + Math.random() * 0.4;
+      const pMesh = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.055, 0),
+        amberSealMat
+      );
+      pMesh.position.copy(pos);
+      dynamicBoardGroup.add(pMesh);
+      state.particles.push({
+        mesh: pMesh,
+        vel: new THREE.Vector3(Math.cos(a) * 1.9, 2.2 + Math.random() * 1.2, Math.sin(a) * 1.9),
+        life: 0.48,
+        maxLife: 0.48
+      });
+    }
+  }
+
+  function onEnterTerminalState(terminalId) {
+    camRig.focusBias.set(0, 0, 0);
+    if (terminalId === 'TERMINAL_MASTER_CLEAN_COMPLETE') {
+      // Frame the complete 3-part diorama: Tray (left) + 48 Bare Stems & Springs (center) + 48-Key Mountain (right)
+      camRig.targetAzimuth = 0.0;
+      camRig.targetElevation = 0.74;
+      camRig.targetDistance = 20.6;
+      camRig.targetLookAtPos.set(0.05, 0.55, 0.35);
+      heroSpot.intensity = 1.1;
+      sound.playTrayPlink(true, 0);
+
+      // Spawn celebratory pastel 3D star/gem confetti
+      const confColors = [0xffd95a, 0x77ddbb, 0xff8da1, 0x84c5ff];
+      for (let i = 0; i < 36; i++) {
+        const mat = new THREE.MeshStandardMaterial({
+          color: confColors[i % confColors.length],
+          roughness: 0.3
+        });
+        const m = new THREE.Mesh(
+          i % 2 === 0 ? starSprinkleGeo : new THREE.BoxGeometry(0.14, 0.04, 0.14),
+          mat
+        );
+        m.position.set((Math.random() - 0.5) * 18, 7 + Math.random() * 5, (Math.random() - 0.5) * 9);
+        confettiGroup.add(m);
+        state.particles.push({
+          mesh: m,
+          vel: new THREE.Vector3((Math.random() - 0.5) * 1.2, -1.8 - Math.random() * 1.1, (Math.random() - 0.5) * 1.2),
+          spin: new THREE.Vector3(Math.random() * 4, Math.random() * 4, Math.random() * 4),
+          life: 4.5,
+          maxLife: 4.5,
+          inConfettiGroup: true
+        });
+      }
+    } else if (terminalId === 'TERMINAL_STANDARD_PARTIAL_CLEAN') {
+      camRig.targetAzimuth = 0.02;
+      camRig.targetElevation = 0.78;
+      camRig.targetDistance = 20.8;
+      camRig.targetLookAtPos.set(0.05, 0.45, 0.35);
+    } else if (terminalId === 'TERMINAL_OVERLOAD_BREAKDOWN') {
+      // Un-auto-corrected failure: chassis tilts visibly on broken mount, locks further extraction
+      keyboardRoot.rotation.z = -0.045;
+      keyboardRoot.rotation.x = 0.035;
+      camRig.targetAzimuth = -0.18;
+      camRig.targetElevation = 0.62;
+      camRig.targetDistance = 16.5;
+      sound.playSpringBuckle();
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Execution of Evaluated State Transitions on 3D Scene Elements
+  // -------------------------------------------------------------------------
+  function computePileSlotPosition(pileOrder) {
+    // Neat yet organic 4-tier mountain of 48 detached keycaps on the right desk pad (X ~ 8.65)
+    const layerCapacities = [16, 14, 11, 7]; // 16 + 14 + 11 + 7 = 48 keys!
+    let rem = pileOrder;
+    let layer = 0;
+    while (layer < layerCapacities.length - 1 && rem >= layerCapacities[layer]) {
+      rem -= layerCapacities[layer];
+      layer++;
+    }
+    const colsInLayer = layer <= 1 ? 4 : 3;
+    const pr = Math.floor(rem / colsInLayer);
+    const pc = rem % colsInLayer;
+    const spreadX = 0.92 - layer * 0.07;
+    const spreadZ = 1.05 - layer * 0.08;
+    const jitterX = Math.sin(pileOrder * 3.7) * 0.14;
+    const jitterZ = Math.cos(pileOrder * 5.1) * 0.14;
+
+    const px = 8.65 + (pc - (colsInLayer - 1) * 0.5) * spreadX + jitterX;
+    const pz = 0.45 + (pr - 1.5) * spreadZ + jitterZ;
+    const py = 0.33 + layer * 0.34;
+
+    // ~38% of keycaps land upside-down or tilted on the pile so their hollow cross-socket undersides stay visible!
+    const upsideDown = (pileOrder % 5 === 1) || (pileOrder % 7 === 3);
+    const rotX = upsideDown ? Math.PI + (Math.sin(pileOrder) * 0.16) : (Math.sin(pileOrder * 2.1) * 0.18);
+    const rotY = (pileOrder * 0.85) % (Math.PI * 2);
+    const rotZ = Math.cos(pileOrder * 1.7) * 0.18;
+
+    return { pos: new THREE.Vector3(px, py, pz), rot: new THREE.Euler(rotX, rotY, rotZ) };
+  }
+
+  function launchCollectibleToTray(item) {
+    if (item.status === 'COLLECTED_IN_TRAY' || item.status === 'LOST_OFF_TRAY') return;
+    item.status = 'IN_FLIGHT_TO_TRAY';
+    item.hitMesh.userData.disabled = true;
+
+    const startPos = item.mesh.position.clone();
+    let endPos;
+    let endScale = 1.0;
+
+    if (item.category === 'TREASURE') {
+      const slotLocal = treasureSlotPositionsLocal[item.treasureSlotIndex];
+      endPos = new THREE.Vector3(
+        TRAY_POS.x + velvetPedestalGroup.position.x + slotLocal.x,
+        TRAY_POS.y + velvetPedestalGroup.position.y + slotLocal.y,
+        TRAY_POS.z + velvetPedestalGroup.position.z + slotLocal.z
+      );
+      endScale = 0.92;
+    } else {
+      // Lower basin heap accumulation (40 comical fragments)
+      const idx = state.trayFragments + countInFlightFragments();
+      const layer = Math.floor(idx / 14);
+      const slot = idx % 14;
+      const fr = Math.floor(slot / 4);
+      const fc = slot % 4;
+      const tx = TRAY_POS.x + (fc - 1.5) * 0.76 + Math.sin(idx * 2.9) * 0.12;
+      const tz = TRAY_POS.z + 1.65 + (fr - 1.2) * 0.72 + Math.cos(idx * 4.3) * 0.12;
+      const ty = TRAY_POS.y + 0.27 + layer * 0.13;
+      endPos = new THREE.Vector3(tx, ty, tz);
+    }
+
+    item.flight = {
+      t: 0,
+      duration: 0.44,
+      startPos,
+      endPos,
+      arcHeight: 2.3 + Math.random() * 0.6,
+      endScale,
+      outcome: 'TRAY'
+    };
+  }
+
+  function countInFlightFragments() {
+    let c = 0;
+    for (const it of state.items) {
+      if (it.category === 'FRAGMENT' && it.status === 'IN_FLIGHT_TO_TRAY' && it.flight && it.flight.outcome === 'TRAY') {
+        c++;
+      }
+    }
+    return c;
+  }
+
+  function ejectCollectibleOffBoard(item) {
+    item.mesh.visible = true;
+    item.status = 'LOST_OFF_TRAY';
+    item.hitMesh.userData.disabled = true;
+
+    const startPos = item.mesh.position.clone();
+    const side = item.col >= 6 ? 1 : -1;
+    const endPos = new THREE.Vector3(
+      startPos.x + side * (2.6 + Math.random() * 1.8),
+      0.16,
+      6.9 + Math.random() * 1.3
+    );
+
+    item.flight = {
+      t: 0,
+      duration: 0.48,
+      startPos,
+      endPos,
+      arcHeight: 1.4,
+      endScale: 0.9,
+      outcome: 'LOST'
+    };
+    state.lostItems++;
+  }
+
+  function applyKeyTransitionResult(unit, transition, gestureInput) {
+    state.lastTransitionLog = {
+      unitIndex: unit.index,
+      input: gestureInput,
+      transition
+    };
+
+    if (unit.stretchTetherMesh) unit.stretchTetherMesh.visible = false;
+
+    if (transition.arrivalStateId === 'STATE_SEAL_LOOSENED_READY') {
+      unit.isLoosened = true;
+      unit.keyStatus = 'MOUNTED_LOOSENED';
+      if (unit.sealRingMesh) {
+        spawnSealCrackSparkles(unit.sealRingMesh.position);
+        unit.sealRingMesh.visible = false;
+      }
+      unit.keyGroup.position.copy(unit.restKeyPos);
+      unit.keyGroup.rotation.set(0, 0, 0);
+      unit.springBounceVel = 0.08;
+      sound.playSealCrack();
+      return;
+    }
+
+    if (transition.arrivalStateId === 'STATE_UNDER_THRESHOLD_MISS') {
+      // Sub-threshold tap: does NOT auto-extract; physically depresses keycap 0.12 units and rebounds
+      unit.keyGroup.position.set(unit.restKeyPos.x, unit.restKeyPos.y - 0.11, unit.restKeyPos.z);
+      unit.keyGroup.rotation.set(0, 0, 0);
+      unit.springBounceVel = 0.07;
+      sound.playPileClack();
+      return;
+    }
+
+    // Both STATE_CLEAN_AXIS_EXTRACTED and STATE_OVERLOAD_SPRING_BUCKLED detach 1 keycap to the pile
+    unit.detached = true;
+    unit.keyStatus = transition.nextKeyStatus;
+    unit.keyHitBox.userData.disabled = true;
+    if (unit.sealRingMesh) unit.sealRingMesh.visible = false;
+
+    const pileDest = computePileSlotPosition(state.pileIndex++);
+    unit.keyFlight = {
+      t: 0,
+      duration: 0.52,
+      startPos: unit.keyGroup.position.clone(),
+      startRot: unit.keyGroup.rotation.clone(),
+      endPos: pileDest.pos,
+      endRot: pileDest.rot,
+      arcHeight: 2.6 + (unit.col * 0.08)
+    };
+    state.detachedKeys++;
+
+    if (transition.arrivalStateId === 'STATE_OVERLOAD_SPRING_BUCKLED') {
+      // Non-auto-corrected structural overload: swap to crooked buckled spring, tilt stem, eject items off-tray
+      unit.springStatus = 'BUCKLED_OVERLOAD';
+      unit.canResonate = false;
+      unit.intactSpringMesh.visible = false;
+      unit.buckledSpringMesh.visible = true;
+      unit.stemGroup.rotation.z = 0.44;
+      unit.stemGroup.rotation.x = -0.24;
+      unit.stemGroup.position.y = 0.52;
+      state.buckledSprings++;
+      sound.playSpringBuckle();
+
+      for (const itemId of unit.hostedItemIds) {
+        const item = state.items[itemId];
+        if (item.status === 'HIDDEN_UNDER_KEY' || item.status === 'COLLECTIBLE_READY') {
+          ejectCollectibleOffBoard(item);
+        }
+      }
+    } else {
+      // STATE_CLEAN_AXIS_EXTRACTED: spring decompresses lively, stem stays upright & functional
+      unit.springStatus = 'INTACT';
+      unit.canResonate = true;
+      unit.springCompression = -0.18;
+      unit.springBounceVel = 0.14;
+      sound.playKeyPop(0.92 + (unit.col / 12) * 0.25);
+
+      // Reveal hidden treasures & comical fragments underneath
+      for (const itemId of unit.hostedItemIds) {
+        const item = state.items[itemId];
+        if (item.status === 'HIDDEN_UNDER_KEY') {
+          item.status = 'COLLECTIBLE_READY';
+          item.mesh.visible = true;
+          item.mesh.position.set(unit.worldBase.x, unit.worldBase.y + 0.34, unit.worldBase.z);
+        }
+      }
+
+      // Execute 2-Stage+ State Propagation Chain (Neighbor Seal Relief + 4-Row Column Resonance)
+      const chainOutcome = evaluateStatePropagationChain(state, unit.index);
+
+      for (const loosenedIdx of chainOutcome.newlyLoosenedKeys) {
+        const neighborUnit = state.units[loosenedIdx];
+        if (neighborUnit.sealRingMesh && neighborUnit.sealRingMesh.visible) {
+          spawnSealCrackSparkles(neighborUnit.sealRingMesh.position);
+          neighborUnit.sealRingMesh.visible = false;
+        }
+      }
+      if (chainOutcome.newlyLoosenedKeys.length > 0) {
+        sound.playSealCrack();
+      }
+
+      for (const cIdx of chainOutcome.newlyResonatingCols) {
+        state.colResonanceWave[cIdx] = 1.0;
+        sound.playColumnResonance();
+      }
+
+      for (const itemId of chainOutcome.chainCollectedItems) {
+        launchCollectibleToTray(state.items[itemId]);
+      }
+    }
+
+    updateIndicators();
+  }
+
+  // -------------------------------------------------------------------------
+  // Unified Single-Pointer Tap & Drag Input Controller (iPad Pro 2020 Landscape)
+  // -------------------------------------------------------------------------
+  const raycaster = new THREE.Raycaster();
+  const pointerNDC = new THREE.Vector2();
+  let activeSession = null;
+
+  function updateNDC(clientX, clientY) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    pointerNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  }
+
+  function pickTarget(clientX, clientY) {
+    updateNDC(clientX, clientY);
+    raycaster.setFromCamera(pointerNDC, camera);
+
+    // 1) Desk Control Tokens (Reset & Camera Preset)
+    const tokenHits = raycaster.intersectObjects([resetHitMesh, cameraHitMesh], false);
+    if (tokenHits.length > 0) {
+      return tokenHits[0].object.userData;
+    }
+
+    if (state.boardLocked) {
+      return { hitKind: 'DESK_CAMERA' };
+    }
+
+    // 2) Active Exposed Collectibles (Fragments & Hovering Treasures)
+    const activeCollectibles = state.collectibleHitMeshes.filter((m) => {
+      const item = state.items[m.userData.itemId];
+      return item && item.status === 'COLLECTIBLE_READY' && !m.userData.disabled;
+    });
+    const colHits = raycaster.intersectObjects(activeCollectibles, false);
+    if (colHits.length > 0) {
+      return colHits[0].object.userData;
+    }
+
+    // 3) Mounted Keycaps
+    const activeKeys = state.keyHitMeshes.filter((m) => !m.userData.disabled);
+    const keyHits = raycaster.intersectObjects(activeKeys, false);
+    if (keyHits.length > 0) {
+      return keyHits[0].object.userData;
+    }
+
+    // 4) Bare Switch Stems (once keycap is detached)
+    const activeSwitches = state.bareSwitchHitMeshes.filter((m) => state.units[m.userData.unitIndex].detached);
+    const swHits = raycaster.intersectObjects(activeSwitches, false);
+    if (swHits.length > 0) {
+      return swHits[0].object.userData;
+    }
+
+    // 5) Open Desk / Mat / Tray / Pile -> Free 3D Perspective Camera Orbit
+    return { hitKind: 'DESK_CAMERA' };
+  }
+
+  function buildGestureMetrics(sess, clientX, clientY, nowMs) {
+    const dx = clientX - sess.startX;
+    const dy = clientY - sess.startY;
+    const dragDistPx = Math.hypot(dx, dy);
+    const denom = Math.max(1, dragDistPx);
+    const upwardNorm = (-dy) / denom;
+    // Tray sits on the left (-X), so dragging left (-dx) or up (-dy) aligns positively with the tray
+    const trayAlignment = (-dx * 0.88 - dy * 0.32) / denom;
+
+    const dt = Math.max(1, nowMs - sess.lastMoveMs);
+    const stepDist = Math.hypot(clientX - sess.lastX, clientY - sess.lastY);
+    const instVel = stepDist / dt;
+    if (instVel > sess.peakVelocityPxMs) {
+      sess.peakVelocityPxMs = instVel;
+    }
+    sess.lastX = clientX;
+    sess.lastY = clientY;
+    sess.lastMoveMs = nowMs;
+
+    return {
+      dx,
+      dy,
+      dragDistPx,
+      upwardNorm,
+      trayAlignment,
+      peakVelocityPxMs: sess.peakVelocityPxMs,
+      durationMs: nowMs - sess.startTimeMs
+    };
+  }
+
+  function onPointerDown(e) {
+    if (activeSession !== null) return;
+    e.preventDefault();
+    sound.unlock();
+
+    if (renderer.domElement.setPointerCapture) {
+      try { renderer.domElement.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+
+    const hit = pickTarget(e.clientX, e.clientY);
+    const nowMs = performance.now();
+
+    activeSession = {
+      pointerId: e.pointerId,
+      hit,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      startTimeMs: nowMs,
+      lastMoveMs: nowMs,
+      peakVelocityPxMs: 0,
+      committed: false,
+      startAzimuth: camRig.targetAzimuth,
+      startElevation: camRig.targetElevation
+    };
+
+    // Subtle 3D perspective focus shift toward touched keycap
+    if (hit.hitKind === 'KEYCAP') {
+      const u = state.units[hit.unitIndex];
+      camRig.focusBias.set(u.worldBase.x * 0.14, 0.08, u.worldBase.z * 0.14);
+    }
+  }
+
+  function onPointerMove(e) {
+    if (!activeSession || e.pointerId !== activeSession.pointerId) return;
+    e.preventDefault();
+    if (activeSession.committed) return;
+
+    const metrics = buildGestureMetrics(activeSession, e.clientX, e.clientY, performance.now());
+    const hit = activeSession.hit;
+
+    if (hit.hitKind === 'DESK_CAMERA' || hit.hitKind === 'BARE_SWITCH') {
+      if (metrics.dragDistPx > 8) {
+        camRig.targetAzimuth = THREE.MathUtils.clamp(
+          activeSession.startAzimuth - metrics.dx * 0.0052,
+          -1.15,
+          1.15
+        );
+        camRig.targetElevation = THREE.MathUtils.clamp(
+          activeSession.startElevation + metrics.dy * 0.0042,
+          0.32,
+          1.22
+        );
+      }
+      return;
+    }
+
+    if (hit.hitKind === 'KEYCAP') {
+      const unit = state.units[hit.unitIndex];
+      if (unit.detached) return;
+
+      const stuckSealed = unit.isStuck && !unit.isLoosened;
+      const autoCommitPx = stuckSealed ? 96 : 64;
+      const ratio = Math.min(1.0, metrics.dragDistPx / autoCommitPx);
+
+      // Continuous live 3D physical lift, tilt & spring/seal strain before full detachment!
+      const liftHeight = Math.max(-0.08, metrics.upwardNorm * ratio * (stuckSealed ? 0.28 : 0.46) + ratio * 0.18);
+      unit.keyGroup.position.set(
+        unit.restKeyPos.x + (metrics.dx / 240) * 0.22,
+        unit.restKeyPos.y + liftHeight,
+        unit.restKeyPos.z + (metrics.dy / 240) * 0.22
+      );
+      unit.keyGroup.rotation.z = -(metrics.dx / 180) * 0.25;
+      unit.keyGroup.rotation.x = (metrics.dy / 180) * 0.25;
+      unit.springCompression = 0.14 - liftHeight * 0.45;
+
+      // Dynamic 3D camera parallax dolly while pulling keycap so stem & spring underneath are clearly visible
+      camRig.focusBias.set(
+        unit.worldBase.x * 0.22,
+        0.15 + ratio * 0.15,
+        unit.worldBase.z * 0.22 + ratio * 0.35
+      );
+
+      if (stuckSealed && unit.stretchTetherMesh && liftHeight > 0.03) {
+        unit.stretchTetherMesh.visible = true;
+        unit.stretchTetherMesh.scale.set(1.0 - ratio * 0.45, Math.max(0.05, liftHeight + 0.18), 1.0 - ratio * 0.45);
+        unit.stretchTetherMesh.position.y = unit.worldBase.y + 0.32 + liftHeight * 0.5;
+        sound.playStickyStretch(ratio);
+      }
+
+      // Commit extraction mid-drag as soon as pull exceeds live resistance threshold
+      if (metrics.dragDistPx >= autoCommitPx) {
+        activeSession.committed = true;
+        const transition = evaluateKeyGestureTransition(metrics, {
+          isStuck: unit.isStuck,
+          isLoosened: unit.isLoosened,
+          keyStatus: unit.keyStatus,
+          springStatus: unit.springStatus
+        });
+        applyKeyTransitionResult(unit, transition, metrics);
+        camRig.focusBias.multiplyScalar(0.35);
+      }
+      return;
+    }
+
+    // Sweeping across exposed collectibles toward the tray collects brushed items smoothly
+    if (hit.hitKind === 'COLLECTIBLE' && metrics.dragDistPx >= GAME_CONSTANTS.DRAG_MIN_PX) {
+      activeSession.committed = true;
+      const item = state.items[hit.itemId];
+      const res = evaluateCollectibleGestureTransition(metrics);
+      if (res.collected) {
+        launchCollectibleToTray(item);
+        // Also sweep adjacent exposed fragments within 1.15 units along tray-directed swipe
+        for (const other of state.items) {
+          if (
+            other.id !== item.id &&
+            other.status === 'COLLECTIBLE_READY' &&
+            other.mesh.position.distanceTo(item.mesh.position) < 1.18
+          ) {
+            launchCollectibleToTray(other);
+          }
+        }
+      } else {
+        ejectCollectibleOffBoard(item);
+        sound.playSpringBuckle();
+        updateIndicators();
+      }
+    }
+  }
+
+  function onPointerUp(e) {
+    if (!activeSession || e.pointerId !== activeSession.pointerId) return;
+    e.preventDefault();
+
+    const sess = activeSession;
+    activeSession = null;
+    camRig.focusBias.set(0, 0, 0);
+
+    if (sess.committed) return;
+
+    const metrics = buildGestureMetrics(sess, e.clientX, e.clientY, performance.now());
+    const hit = sess.hit;
+
+    if (hit.hitKind === 'RESET_TOKEN' && metrics.dragDistPx < 36) {
+      resetTokenGroup.position.y = 0.06;
+      setTimeout(() => { resetTokenGroup.position.y = 0.14; }, 110);
+      sound.playKeyPop(1.2);
+      buildBoardSession();
+      return;
+    }
+
+    if (hit.hitKind === 'CAMERA_TOKEN' && metrics.dragDistPx < 36) {
+      cameraTokenGroup.position.y = 0.06;
+      setTimeout(() => { cameraTokenGroup.position.y = 0.14; }, 110);
+      camRig.presetIndex = (camRig.presetIndex + 1) % CAMERA_PRESETS.length;
+      const p = CAMERA_PRESETS[camRig.presetIndex];
+      camRig.targetAzimuth = p.azimuth;
+      camRig.targetElevation = p.elevation;
+      camRig.targetDistance = p.distance;
+      camRig.targetLookAtPos.copy(p.baseTarget);
+      sound.playTrayPlink(false, camRig.presetIndex * 2);
+      return;
+    }
+
+    if (hit.hitKind === 'KEYCAP') {
+      const unit = state.units[hit.unitIndex];
+      if (!unit.detached) {
+        const transition = evaluateKeyGestureTransition(metrics, {
+          isStuck: unit.isStuck,
+          isLoosened: unit.isLoosened,
+          keyStatus: unit.keyStatus,
+          springStatus: unit.springStatus
+        });
+        applyKeyTransitionResult(unit, transition, metrics);
+      }
+      return;
+    }
+
+    if (hit.hitKind === 'COLLECTIBLE') {
+      const item = state.items[hit.itemId];
+      if (item.status === 'COLLECTIBLE_READY') {
+        const res = evaluateCollectibleGestureTransition(metrics);
+        if (res.collected) {
+          launchCollectibleToTray(item);
+        } else {
+          ejectCollectibleOffBoard(item);
+          sound.playSpringBuckle();
+          updateIndicators();
+        }
+      }
+      return;
+    }
+
+    if (hit.hitKind === 'BARE_SWITCH' && metrics.dragDistPx < 24) {
+      const unit = state.units[hit.unitIndex];
+      if (unit.springStatus === 'INTACT') {
+        unit.springCompression = 0.24;
+        unit.springBounceVel = -0.05;
+        sound.playAxisNote(unit.index);
+        // Gentle tap on an intact bare switch also nudges any resting collectible on that exact switch into the tray!
+        for (const itemId of unit.hostedItemIds) {
+          const it = state.items[itemId];
+          if (it.status === 'COLLECTIBLE_READY') {
+            launchCollectibleToTray(it);
+          }
+        }
+      } else {
+        sound.playSpringBuckle();
+      }
+    }
+  }
+
+  renderer.domElement.addEventListener('pointerdown', onPointerDown, { passive: false });
+  renderer.domElement.addEventListener('pointermove', onPointerMove, { passive: false });
+  renderer.domElement.addEventListener('pointerup', onPointerUp, { passive: false });
+  renderer.domElement.addEventListener('pointercancel', onPointerUp, { passive: false });
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  // Initialize fresh 48-key board
+  buildBoardSession();
+
+  // -------------------------------------------------------------------------
+  // Main 60 FPS True-3D Simulation & Render Loop
+  // -------------------------------------------------------------------------
+  const clock = new THREE.Clock();
+
+  function animate() {
+    requestAnimationFrame(animate);
+    const dt = Math.min(clock.getDelta(), 0.05);
+    const elapsed = clock.elapsedTime;
+
+    // 1. Update True-3D PerspectiveCamera Rig (Spherical Orbit + Action Parallax Dolly)
+    if (state.harmonicMode && !activeSession) {
+      camRig.targetAzimuth = Math.sin(elapsed * 0.28) * 0.22;
+    }
+    camRig.azimuth = THREE.MathUtils.lerp(camRig.azimuth, camRig.targetAzimuth, dt * 6.5);
+    camRig.elevation = THREE.MathUtils.lerp(camRig.elevation, camRig.targetElevation, dt * 6.5);
+    camRig.distance = THREE.MathUtils.lerp(camRig.distance, camRig.targetDistance, dt * 5.5);
+
+    const desiredLook = camRig.targetLookAtPos.clone().add(camRig.focusBias);
+    camRig.lookAtPos.lerp(desiredLook, dt * 7.0);
+
+    const horizDist = Math.cos(camRig.elevation) * camRig.distance;
+    camera.position.set(
+      camRig.lookAtPos.x + Math.sin(camRig.azimuth) * horizDist,
+      camRig.lookAtPos.y + Math.sin(camRig.elevation) * camRig.distance,
+      camRig.lookAtPos.z + Math.cos(camRig.azimuth) * horizDist
+    );
+    camera.lookAt(camRig.lookAtPos);
+
+    // 2. Update Column Resonance Decay
+    for (let c = 0; c < GAME_CONSTANTS.COLS; c++) {
+      if (state.colResonanceWave[c] > 0) {
+        state.colResonanceWave[c] = Math.max(0, state.colResonanceWave[c] - dt * 0.85);
+      }
+    }
+
+    // 3. Update 48 Keys, Stems & Coiled Metal Springs
+    for (const unit of state.units) {
+      const isBeingDragged =
+        activeSession &&
+        !activeSession.committed &&
+        activeSession.hit.hitKind === 'KEYCAP' &&
+        activeSession.hit.unitIndex === unit.index;
+
+      // Autonomous Wiggling of Treasure Keys ("自分で揺れるキーの下には小さなお宝が隠れている")
+      if (!unit.detached && !isBeingDragged) {
+        unit.keyGroup.position.lerp(unit.restKeyPos, dt * 14.0);
+        if (unit.isTreasure) {
+          unit.wiggleTimer -= dt;
+          if (unit.wiggleTimer <= 0) {
+            const rattle = Math.sin(elapsed * 38.0 + unit.wigglePhase) * 0.085;
+            const hop = Math.abs(Math.sin(elapsed * 26.0 + unit.wigglePhase)) * 0.045;
+            unit.keyGroup.rotation.z = rattle;
+            unit.keyGroup.rotation.x = Math.cos(elapsed * 31.0 + unit.wigglePhase) * 0.055;
+            unit.keyGroup.position.y = unit.restKeyPos.y + hop;
+            if (unit.wiggleTimer < -0.46) {
+              unit.wiggleTimer = 1.15 + Math.random() * 1.35;
+              unit.keyGroup.rotation.set(0, 0, 0);
+            }
+          } else {
+            unit.keyGroup.rotation.x = THREE.MathUtils.lerp(unit.keyGroup.rotation.x, 0, dt * 12);
+            unit.keyGroup.rotation.z = THREE.MathUtils.lerp(unit.keyGroup.rotation.z, 0, dt * 12);
+          }
+        } else {
+          unit.keyGroup.rotation.x = THREE.MathUtils.lerp(unit.keyGroup.rotation.x, 0, dt * 12);
+          unit.keyGroup.rotation.z = THREE.MathUtils.lerp(unit.keyGroup.rotation.z, 0, dt * 12);
+        }
+      }
+
+      // Detached Keycap Parabolic Arc Flight to Desk Pile
+      if (unit.keyFlight) {
+        const kf = unit.keyFlight;
+        kf.t += dt / kf.duration;
+        if (kf.t >= 1.0) {
+          unit.keyGroup.position.copy(kf.endPos);
+          unit.keyGroup.rotation.copy(kf.endRot);
+          unit.keyFlight = null;
+          sound.playPileClack();
+        } else {
+          const s = kf.t;
+          unit.keyGroup.position.lerpVectors(kf.startPos, kf.endPos, s);
+          unit.keyGroup.position.y += Math.sin(s * Math.PI) * kf.arcHeight;
+          // Flip in 3D mid-air so hollow underside cross-socket & ribs flash clearly in perspective
+          unit.keyGroup.rotation.set(
+            THREE.MathUtils.lerp(kf.startRot.x, kf.endRot.x + Math.PI * 2, s),
+            THREE.MathUtils.lerp(kf.startRot.y, kf.endRot.y, s),
+            THREE.MathUtils.lerp(kf.startRot.z, kf.endRot.z, s)
+          );
+        }
+      }
+
+      // Helical Metal Spring & Cross-Stem Physics
+      if (unit.springStatus === 'INTACT') {
+        const targetComp = unit.detached ? 0.0 : 0.14;
+        if (!isBeingDragged) {
+          const force = (targetComp - unit.springCompression) * 140.0;
+          unit.springBounceVel = (unit.springBounceVel + force * dt) * Math.pow(0.08, dt);
+          unit.springCompression += unit.springBounceVel;
+        }
+
+        // Harmonic wave on Master Clean Complete or Column Resonance
+        let waveOffset = 0;
+        if (state.colResonanceWave[unit.col] > 0) {
+          waveOffset += Math.sin(elapsed * 32.0 + unit.row * 1.1) * 0.08 * state.colResonanceWave[unit.col];
+        }
+        if (state.harmonicMode) {
+          waveOffset += Math.sin(elapsed * 4.2 - unit.col * 0.45 - unit.row * 0.3) * 0.055;
+        }
+
+        const scaleY = THREE.MathUtils.clamp(1.0 - unit.springCompression + waveOffset, 0.48, 1.45);
+        unit.intactSpringMesh.scale.set(1.0, scaleY, 1.0);
+        unit.stemGroup.position.y = 0.22 + 0.23 * scaleY;
+      }
+    }
+
+    // 4. Update Collectibles (40 Comical Fragments + 12 Miniature Treasures)
+    let trayChanged = false;
+    for (const item of state.items) {
+      if (item.status === 'COLLECTIBLE_READY') {
+        if (item.category === 'TREASURE') {
+          // Hover & glint prominently above the exposed metal spring
+          item.mesh.position.x = THREE.MathUtils.lerp(item.mesh.position.x, item.basePos.x, dt * 8);
+          item.mesh.position.z = THREE.MathUtils.lerp(item.mesh.position.z, item.basePos.z, dt * 8);
+          item.mesh.position.y = item.basePos.y + Math.sin(elapsed * 4.2 + item.hoverPhase) * 0.07;
+          item.mesh.rotation.y += dt * 1.9;
+        } else {
+          // Settle into switch plate gap with subtle comical bob
+          item.mesh.position.lerp(item.basePos, dt * 9);
+          item.mesh.position.y = item.basePos.y + Math.sin(elapsed * 3.4 + item.hoverPhase) * 0.02;
+          item.mesh.rotation.y += dt * 0.7;
+        }
+      } else if (item.flight) {
+        const fl = item.flight;
+        fl.t += dt / fl.duration;
+        if (fl.t >= 1.0) {
+          item.mesh.position.copy(fl.endPos);
+          item.mesh.scale.setScalar(fl.endScale);
+          item.flight = null;
+          if (fl.outcome === 'TRAY') {
+            item.status = 'COLLECTED_IN_TRAY';
+            if (item.category === 'TREASURE') {
+              state.trayTreasures++;
+              treasureSlotPipMeshes[item.treasureSlotIndex].material = pipOnMat;
+              item.mesh.rotation.set(0, 0, 0);
+              sound.playTrayPlink(true, state.trayTreasures);
+            } else {
+              state.trayFragments++;
+              sound.playTrayPlink(false, state.trayFragments);
+            }
+          }
+          trayChanged = true;
+        } else {
+          const s = fl.t;
+          item.mesh.position.lerpVectors(fl.startPos, fl.endPos, s);
+          item.mesh.position.y += Math.sin(s * Math.PI) * fl.arcHeight;
+          item.mesh.rotation.y += dt * 8.0;
+          item.mesh.rotation.x += dt * 4.0;
+        }
+      } else if (item.status === 'COLLECTED_IN_TRAY' && item.category === 'TREASURE') {
+        // Treasures sit proudly in their velvet cradles (and follow pedestal elevation!)
+        const slotLocal = treasureSlotPositionsLocal[item.treasureSlotIndex];
+        item.mesh.position.y = TRAY_POS.y + velvetPedestalGroup.position.y + slotLocal.y;
+        item.mesh.rotation.y += dt * 0.9;
+      }
+    }
+
+    if (trayChanged) {
+      updateIndicators();
+    }
+
+    // 5. Velvet Treasure Pedestal Elevation & Fault Beacon Pulse
+    const targetPedestalY = state.treasurePedestalRaised ? 0.44 : 0.18;
+    velvetPedestalGroup.position.y = THREE.MathUtils.lerp(velvetPedestalGroup.position.y, targetPedestalY, dt * 3.5);
+
+    if (state.terminalStateId === 'TERMINAL_OVERLOAD_BREAKDOWN') {
+      faultBeaconMat.emissiveIntensity = 0.45 + Math.abs(Math.sin(elapsed * 6.5)) * 0.85;
+    }
+
+    // 6. Update 3D Sparkles & Celebratory Confetti Particles
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+      const p = state.particles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        if (p.inConfettiGroup) confettiGroup.remove(p.mesh);
+        else dynamicBoardGroup.remove(p.mesh);
+        state.particles.splice(i, 1);
+      } else {
+        p.mesh.position.addScaledVector(p.vel, dt);
+        if (!p.inConfettiGroup) {
+          p.vel.y -= 9.5 * dt;
+          p.mesh.scale.setScalar(p.life / p.maxLife);
+        } else if (p.spin) {
+          p.mesh.rotation.x += p.spin.x * dt;
+          p.mesh.rotation.y += p.spin.y * dt;
+          p.mesh.rotation.z += p.spin.z * dt;
+          if (p.mesh.position.y < 0.18) p.mesh.position.y = 0.18;
+        }
+      }
+    }
+
+    renderer.render(scene, camera);
+  }
+
+  animate();
+}
+
+/* ============================================================================
+ * 【完了条件4：具体的入力値・発火条件式・到達状態ID・発生する構造変化の3件対応関係】
+ *
+ * 検証関数 `runInteractiveStateAssertions()` にて起動時に自動検証済み（window.__VERIFICATION_REPORT__）：
+ *
+ * 1. 【最小値／引き抜き閾値未満タップ入力】
+ *    - 具体的入力値: `{ dragDistPx: 5, dx: 2, dy: -4.58, upwardNorm: 0.916, peakVelocityPxMs: 0.18 }`（通常装着キーに対する操作）
+ *    - 発火条件式: `input.dragDistPx < 26 && !(unitContext.isStuck && !unitContext.isLoosened)`
+ *    - 到達状態ID: `'STATE_UNDER_THRESHOLD_MISS'`（自動補正を行わない引き抜き不成立・空振り反発状態）
+ *      ※未緩和固着キーの場合は同閾値式 `input.dragDistPx < 26 && (unitContext.isStuck && !unitContext.isLoosened)` により `'STATE_SEAL_LOOSENED_READY'`（固着キャンディ膜破砕・緩和状態）へ排他分岐。
+ *    - 発生する構造変化:
+ *      (a) 表示要素の構成: キーキャップは外れず軸上に残留し、0.11単位沈み込んでバネ反発するのみ（キーの山は増加せず下部の軸・欠片も非露出）。
+ *      (b) 物理的・論理的ステータス: `keyDetached = false`, `keyStatus = 'MOUNTED'`, `itemTransition = 'REMAIN_HIDDEN'`。自動引き抜き補正は一切行われない。
+ *      (c) 次に実行可能な操作: 引き続き当該キーキャップに対するドラッグ引き抜き（`DRAG_EXTRACT_KEY`）が可能（下部欠片のタップ回収や裸軸の直接打鍵はまだ不可）。
+ *
+ * 2. 【有効範囲中央値／適正方向ドラッグ引き抜き入力】
+ *    - 具体的入力値: `{ dragDistPx: 88, dx: 18, dy: -86.14, upwardNorm: 0.979, peakVelocityPxMs: 1.05 }`
+ *    - 発火条件式: `input.dragDistPx >= 26 && input.upwardNorm >= -0.75 && !((unitContext.isStuck && !unitContext.isLoosened) && input.peakVelocityPxMs >= 3.20)`
+ *    - 到達状態ID: `'STATE_CLEAN_AXIS_EXTRACTED'`（目標成立状態 → 全48キー達成＆全回収完了で盤面到達状態 `'TERMINAL_MASTER_CLEAN_COMPLETE'` へ到達）
+ *    - 発生する構造変化:
+ *      (a) 表示要素の構成: キーキャップ3Dメッシュが軸から離脱し、裏面の十字ソケットと補強リブを見せながら放物線飛行して机右端の「キーの山」に積層。基板側に健全な十字ステム・金属螺旋バネ・挟まっていたコミカルな欠片／お宝3Dメッシュが露出。
+ *      (b) 物理的・論理的ステータス: `keyDetached = true`, `keyStatus = 'DETACHED_STACKED'`, `springStatus = 'INTACT'`, `canResonate = true`, 下部アイテムが `'COLLECTIBLE_READY'` へ遷移し、隣接固着キーの緩和連鎖および縦1列4軸揃い時のバネ共鳴自動回収連鎖（Element A -> B -> C）を発火。
+ *      (c) 次に実行可能な操作: 当該キーのドラッグ操作は終了し、露出した欠片・お宝のタップ／スワイプによるトレー回収、および露出した健全な裸軸タップによる音階チャイム打鍵が解放される（完全達成時は48軸ウェーブ＆黄金お宝台座昇降＆自由演奏モードへ遷移）。
+ *
+ * 3. 【逆方向押し込み／過負荷最大値引き剥がし入力】
+ *    - 具体的入力値: `{ dragDistPx: 145, dx: 15, dy: 144.22, upwardNorm: -0.995, peakVelocityPxMs: 3.45 }`
+ *    - 発火条件式: `input.dragDistPx >= 26 && (input.upwardNorm < -0.75 || ((unitContext.isStuck && !unitContext.isLoosened) && input.peakVelocityPxMs >= 3.20))`
+ *    - 到達状態ID: `'STATE_OVERLOAD_SPRING_BUCKLED'`（自動補正を行わない過負荷バネ破綻・目標不成立状態 → 6箇所累積で盤面全体も `'TERMINAL_OVERLOAD_BREAKDOWN'` へ直行確定）
+ *    - 発生する構造変化:
+ *      (a) 表示要素の構成: 1ドラッグ1キー離脱の原則通りキーキャップ自体は外れて右端の山へ飛ぶが、整然とした螺旋バネメッシュが非表示化され、歪んで飛び出した「座屈・伸び切りバネ3Dメッシュ」へ置換、十字ステムも0.44rad傾倒し、内部の欠片／お宝はトレーではなく机端の外へ弾き飛ばされ落下散乱する。
+ *      (b) 物理的・論理的ステータス: `springStatus = 'BUCKLED_OVERLOAD'`, `canResonate = false`, 下部アイテムは `'LOST_OFF_TRAY'` となり自動修復・自動回収は一切行われない。累積6箇所（または落下10個）で筐体が傾き赤色警告灯が明滅する `'TERMINAL_OVERLOAD_BREAKDOWN'` で盤面ロックとなる。
+ *      (c) 次に実行可能な操作: 当該列のバネ共鳴連鎖は永久に無効化され、場外落下した欠片／お宝は回収不能。盤面破綻到達時は残存キーの引き抜き・トレー回収操作がロックされ、3Dカメラ回転による破損箇所の観察と机左上隅の3Dリセットトークン（円矢印パック）のタップのみ実行可能となる。
+ * ============================================================================ */
+</script>
+</body>
+</html>
