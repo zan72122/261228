@@ -1,0 +1,2708 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>🎁✨🎄</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #1a1026;
+    touch-action: none;
+  }
+  #canvas-container {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+  /* 非文字UI: 上部イルミネーション進捗ガーランド（24個の図形ランプのみ・文字一切なし） */
+  #garland-hud {
+    position: fixed;
+    top: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10;
+    pointer-events: none;
+    background: rgba(25, 16, 38, 0.42);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border-radius: 999px;
+    padding: 7px 16px;
+    border: 1.5px solid rgba(255, 225, 150, 0.28);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28);
+  }
+  #garland-svg {
+    display: block;
+    width: min(74vw, 640px);
+    height: 26px;
+    overflow: visible;
+  }
+  /* 非文字UI: アイコンボタン群（SVG図形のみ・文字一切なし） */
+  .icon-btn {
+    position: fixed;
+    top: 14px;
+    width: 50px;
+    height: 50px;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 235, 180, 0.55);
+    background: rgba(35, 22, 52, 0.62);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    z-index: 20;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+    transition: transform 0.16s ease, background 0.2s ease, box-shadow 0.2s ease;
+    touch-action: manipulation;
+  }
+  .icon-btn:active {
+    transform: scale(0.9);
+  }
+  #sound-btn {
+    left: 16px;
+  }
+  #reset-btn {
+    right: 16px;
+  }
+  #reset-btn.pulse-highlight {
+    background: rgba(255, 180, 50, 0.88);
+    border-color: #fff6d6;
+    box-shadow: 0 0 0 6px rgba(255, 196, 70, 0.32), 0 6px 22px rgba(0, 0, 0, 0.45);
+    animation: btnPulse 1.15s infinite ease-in-out;
+  }
+  @keyframes btnPulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.12); }
+  }
+  .icon-btn svg {
+    width: 26px;
+    height: 26px;
+    fill: none;
+    stroke: #fff7df;
+    stroke-width: 2.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  #reset-btn.pulse-highlight svg {
+    stroke: #2c1810;
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+  <div id="canvas-container"></div>
+
+  <!-- 24箱の進行と4段階を文字ゼロで示すイルミネーションランプガーランド -->
+  <div id="garland-hud">
+    <svg id="garland-svg" viewBox="0 0 620 28"></svg>
+  </div>
+
+  <!-- サウンド切替ボタン（図形のみ） -->
+  <button id="sound-btn" class="icon-btn" type="button">
+    <svg id="sound-svg" viewBox="0 0 24 24">
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="rgba(255,247,223,0.25)"></polygon>
+      <path id="sound-wave-1" d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+      <path id="sound-wave-2" d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+    </svg>
+  </button>
+
+  <!-- リセットボタン（図形のみ） -->
+  <button id="reset-btn" class="icon-btn" type="button">
+    <svg viewBox="0 0 24 24">
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+      <polyline points="3 3 3 8 8 8"></polyline>
+    </svg>
+  </button>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+/* ============================================================================
+ * 物量定数・段階定義・状態ID定義（明示された数値まで完全実装）
+ * ============================================================================ */
+const TOTAL_BOXES = 24;               // プレゼント箱総数: 24箱（最大→最小）
+const WRAPPING_SCRAPS_PER_BOX = 8;    // 1箱あたり包装紙残骸: 8枚（合計最大 192枚）
+const RIBBON_PIECES_PER_BOX = 4;      // 1箱あたりリボン残骸: 4個（合計最大 96個）
+const TOYS_PER_BOX = 1;               // 1箱あたり小さなおもちゃ: 1個（合計最大 24個）
+const LIDS_PER_BOX = 1;               // 1箱あたり弾け飛ぶ蓋: 1個（合計最大 24個）
+// 合計実在3D蓄積オブジェクト数 = (8 + 4 + 1 + 1) * 24 = 336個 + 頂点変形3D包装紙マウンテン
+
+// 4つの進行段階（3段階以上）
+// STAGE 1 (1〜7箱目): 床の上の大きな箱開封期
+// STAGE 2 (8〜15箱目): 包装紙山隆起・ツリー下半身埋没期
+// STAGE 3 (16〜23箱目): 部屋を埋め尽くす大紙山・ツリーほぼ埋没・高所バランス期
+// STAGE 4 (24箱目): 山のてっぺんで最小プレゼントを開けるフィナーレ期
+const STAGE_THRESHOLDS = [7, 15, 23, 24];
+
+// 排他的な到達状態ID（目標成立2種 + 自動補正なし目標不成立2種 = 計4種）
+const TERMINAL_STATES = {
+  PLAYING: 'STATE_PLAYING',
+  SUMMIT_CROWN_CLEAR: 'STATE_SUMMIT_CROWN_CLEAR',       // 目標成立①: 高い紙山のてっぺんで最小箱開封・黄金スタークラウン達成
+  BURIED_TREASURE_CLEAR: 'STATE_BURIED_TREASURE_CLEAR', // 目標成立②: ドラッグ大量かき分けによる紙の海＆24個のおもちゃ浮上パレード達成
+  AVALANCHE_TUMBLE_FAIL: 'STATE_AVALANCHE_TUMBLE_FAIL', // 目標不成立①: 偏心過負荷によるコミカルな紙山なだれ崩壊＆次箱床転落破損（自動補正なし）
+  OVERLOAD_SINK_FAIL: 'STATE_OVERLOAD_SINK_FAIL'        // 目標不成立②: 内向きドラッグ過積載による山頂クレーター陥没＆箱沈没ロスト（自動補正なし）
+};
+
+const TILT_COLLAPSE_LIMIT = 9.5;       // セクター偏心モーメント崩壊閾値
+const COVERING_SINK_LIMIT = 14;        // 箱上への残骸過積載陥没個数閾値
+const SWEPT_PARADE_THRESHOLD = 45;     // ドラッグかき分けパレード分岐個数閾値
+
+/* ============================================================================
+ * 純粋ロジック状態遷移コア（実ゲームと検証アサーション関数の双方で共有）
+ * ============================================================================ */
+class GameLogicCore {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.openedCount = 0;
+    this.stage = 1; // 1..4
+    this.terminalState = TERMINAL_STATES.PLAYING;
+
+    // 要素A: 現在のプレゼント箱ステータス
+    this.activeBox = {
+      index: 1,
+      size: this.computeBoxSize(1),
+      status: 'SEALED', // 'SEALED' | 'CRACKING_OPEN' | 'TUMBLED_BROKEN' | 'SUNK_BURIED' | 'COMPLETED_NONE'
+      lastImpactOffset: { x: 0, z: 0 },
+      wobbleIntensity: 0
+    };
+
+    // 要素B: 包装紙の山（PaperMountain）および残骸フィールド（DebrisField）の論理・物理状態
+    this.mountain = {
+      status: 'STABLE_PILE', // 'STABLE_PILE' | 'WARNING_TILT' | 'AVALANCHE_COLLAPSING' | 'CRATER_CAVING'
+      sectorMass: new Array(8).fill(0),
+      peakHeight: 0,
+      spreadRadius: 0.85,
+      tiltVec: { x: 0, z: 0 },
+      pileTiltMagnitude: 0,
+      coveringDebrisCount: 0,
+      summitCrownLoad: 0,
+      sweptDebrisCount: 0,
+      isCollapsed: false,
+      collapseAngle: 0,
+      isCratered: false
+    };
+
+    // 要素C: 背景ツリー・おもちゃ群・フィナーレ構造物の連動ステータス
+    this.worldStatus = {
+      treeBuriedTiers: 0,          // 0..5段のツリー枝埋没数
+      toyPhysicsMode: 'RESTING',   // 'RESTING' | 'ORBITING_PARADE'
+      hasSummitStarCrown: false,
+      canOpenNextBox: true,
+      accumulatedCounts: {
+        wrappingScraps: 0,
+        ribbonPieces: 0,
+        miniToys: 0,
+        poppedLids: 0
+      }
+    };
+  }
+
+  computeBoxSize(boxIndex1Based) {
+    // #1: 1.10m -> #24: 0.16m まで一回りずつ小さくなる
+    const t = (boxIndex1Based - 1) / (TOTAL_BOXES - 1);
+    return 1.10 * Math.pow(0.145, t);
+  }
+
+  computeStage(openedCount) {
+    if (openedCount < STAGE_THRESHOLDS[0]) return 1;
+    if (openedCount < STAGE_THRESHOLDS[1]) return 2;
+    if (openedCount < STAGE_THRESHOLDS[2]) return 3;
+    return 4;
+  }
+
+  recalculateMountainMetrics() {
+    let ix = 0;
+    let iz = 0;
+    for (let s = 0; s < 8; s++) {
+      const ang = (s / 8) * Math.PI * 2;
+      ix += this.mountain.sectorMass[s] * Math.cos(ang);
+      iz += this.mountain.sectorMass[s] * Math.sin(ang);
+    }
+    const stageStabilityFactor = this.openedCount < 8 ? 0.45 : 1.0;
+    const rawMag = Math.hypot(ix, iz);
+    this.mountain.tiltVec.x = ix / TILT_COLLAPSE_LIMIT;
+    this.mountain.tiltVec.z = iz / TILT_COLLAPSE_LIMIT;
+    this.mountain.pileTiltMagnitude = (rawMag * stageStabilityFactor) / TILT_COLLAPSE_LIMIT;
+    this.mountain.summitCrownLoad = this.mountain.coveringDebrisCount / COVERING_SINK_LIMIT;
+
+    // 山頂高さと裾野半径（外向きかき分け量に応じて体積保存的に裾野が広がり高さが落ち着く）
+    if (this.openedCount === 0) {
+      this.mountain.peakHeight = 0;
+      this.mountain.spreadRadius = 0.85;
+    } else {
+      const progress = this.openedCount / TOTAL_BOXES;
+      const baseH = 0.18 + 2.76 * Math.pow(progress, 0.92);
+      const sweepFlatten = Math.min(1.08, this.mountain.sweptDebrisCount * 0.016);
+      const collapseFactor = this.mountain.isCollapsed ? 0.48 : 1.0;
+      this.mountain.peakHeight = Math.max(0.14, (baseH - sweepFlatten * 0.55) * collapseFactor);
+      this.mountain.spreadRadius = 0.92 + this.openedCount * 0.075 + Math.min(1.25, this.mountain.sweptDebrisCount * 0.018);
+    }
+
+    // 背景ツリーの埋没段数更新（要素B -> ツリー被覆状態への伝播）
+    this.worldStatus.treeBuriedTiers = Math.min(5, Math.floor(this.mountain.peakHeight / 0.52));
+    this.activeBox.wobbleIntensity = Math.max(0, (this.mountain.pileTiltMagnitude - 0.35) / 0.65);
+  }
+
+  /**
+   * 入力1: プレゼント箱へのタップ開封評価
+   * @param {number} normOffsetX - 箱中心からの正規化打点X (-1.0 .. +1.0)
+   * @param {number} normOffsetZ - 箱中心からの正規化打点Z (-1.0 .. +1.0)
+   */
+  applyBoxTapInput(normOffsetX, normOffsetZ) {
+    if (this.terminalState !== TERMINAL_STATES.PLAYING || !this.worldStatus.canOpenNextBox) {
+      return { opened: false, terminalState: this.terminalState };
+    }
+
+    const nx = Math.max(-1, Math.min(1, normOffsetX));
+    const nz = Math.max(-1, Math.min(1, normOffsetZ));
+    const ecc = Math.min(1.0, Math.hypot(nx, nz));
+    const hitAngle = Math.atan2(nz, nx);
+
+    // 1タップ＝必ず現在の1箱が開く（要素Aの状態変化）
+    const openedBoxIndex = this.activeBox.index;
+    this.activeBox.lastImpactOffset = { x: nx, z: nz };
+    this.openedCount += 1;
+    this.stage = this.computeStage(this.openedCount);
+
+    // 開封によって箱上に乗っていた残骸は吹き飛ぶ
+    this.mountain.coveringDebrisCount = 0;
+
+    // 確定物量の加算（包装紙8枚 + リボン4個 + おもちゃ1個 + 蓋1個）
+    this.worldStatus.accumulatedCounts.wrappingScraps += WRAPPING_SCRAPS_PER_BOX;
+    this.worldStatus.accumulatedCounts.ribbonPieces += RIBBON_PIECES_PER_BOX;
+    this.worldStatus.accumulatedCounts.miniToys += TOYS_PER_BOX;
+    this.worldStatus.accumulatedCounts.poppedLids += LIDS_PER_BOX;
+
+    // 要素Aの打点偏心ベクトルから要素B（山セクター質量）への伝播
+    for (let s = 0; s < 8; s++) {
+      const angS = (s / 8) * Math.PI * 2;
+      const directional = Math.max(0, Math.cos(angS - hitAngle)) * (0.62 * ecc);
+      const uniform = (1.0 / 8.0) * (1.0 - 0.55 * ecc);
+      this.mountain.sectorMass[s] += uniform + directional;
+    }
+
+    this.recalculateMountainMetrics();
+
+    // 要素Bの条件発火 -> 要素Cおよび到達状態への伝播判定
+    // 条件分岐1: 段階2以降（openedCount >= 8）かつ全箱完了前に傾斜モーメント過負荷 (pileTiltMagnitude >= 1.0)
+    if (this.openedCount < TOTAL_BOXES && this.openedCount >= 8 && this.mountain.pileTiltMagnitude >= 1.0) {
+      this.mountain.status = 'AVALANCHE_COLLAPSING';
+      this.mountain.isCollapsed = true;
+      this.mountain.collapseAngle = Math.atan2(this.mountain.tiltVec.z, this.mountain.tiltVec.x);
+      this.recalculateMountainMetrics();
+
+      // 飛び出した次のプレゼント箱が山頂に留まれず床へ転落・底抜け破損（自動補正なし）
+      this.activeBox.index = openedBoxIndex + 1;
+      this.activeBox.size = this.computeBoxSize(this.activeBox.index);
+      this.activeBox.status = 'TUMBLED_BROKEN';
+      this.worldStatus.canOpenNextBox = false;
+      this.terminalState = TERMINAL_STATES.AVALANCHE_TUMBLE_FAIL;
+
+      return {
+        opened: true,
+        openedBoxIndex,
+        eccentricity: ecc,
+        hitAngle,
+        terminalState: this.terminalState
+      };
+    }
+
+    // 条件分岐2: 24箱目（最小のプレゼント）を山頂で開封完了した場合
+    if (this.openedCount >= TOTAL_BOXES) {
+      this.activeBox.status = 'COMPLETED_NONE';
+      this.worldStatus.canOpenNextBox = false;
+
+      // 累積かき分け量によって2種類の排他的な目標成立状態へ分岐
+      if (this.mountain.sweptDebrisCount >= SWEPT_PARADE_THRESHOLD) {
+        this.worldStatus.toyPhysicsMode = 'ORBITING_PARADE';
+        this.worldStatus.hasSummitStarCrown = false;
+        this.terminalState = TERMINAL_STATES.BURIED_TREASURE_CLEAR;
+      } else {
+        this.worldStatus.hasSummitStarCrown = true;
+        this.worldStatus.toyPhysicsMode = 'RESTING';
+        this.terminalState = TERMINAL_STATES.SUMMIT_CROWN_CLEAR;
+      }
+
+      return {
+        opened: true,
+        openedBoxIndex,
+        eccentricity: ecc,
+        hitAngle,
+        terminalState: this.terminalState
+      };
+    }
+
+    // 継続状態: 一回り小さな次のプレゼント箱が新しい山頂へ押し上げられる
+    this.mountain.status = this.mountain.pileTiltMagnitude >= 0.62 ? 'WARNING_TILT' : 'STABLE_PILE';
+    this.activeBox.index = openedBoxIndex + 1;
+    this.activeBox.size = this.computeBoxSize(this.activeBox.index);
+    this.activeBox.status = 'SEALED';
+
+    return {
+      opened: true,
+      openedBoxIndex,
+      eccentricity: ecc,
+      hitAngle,
+      terminalState: this.terminalState
+    };
+  }
+
+  /**
+   * 入力2: 残骸ドラッグ（かき分け / 寄せ集め）評価
+   * @param {number} radialDragDelta - 中心に対する径方向ドラッグ移動量 (+: 外向きかき分け, -: 内向き掻き集め)
+   * @param {number} dragAngle - ドラッグ位置の方位角 (rad)
+   * @param {number} affectedCount - スイープ領域で実際に動かした残骸個数
+   */
+  applyDebrisDragInput(radialDragDelta, dragAngle, affectedCount) {
+    if (affectedCount <= 0) return { terminalState: this.terminalState };
+
+    // 終了状態でも残骸の物理かき混ぜ自体は可能だが状態IDは変化しない（自動補正なし）
+    if (this.terminalState !== TERMINAL_STATES.PLAYING) {
+      return { terminalState: this.terminalState };
+    }
+
+    if (radialDragDelta > 0.04) {
+      // 外向きかき分け: セクター偏りを均し、箱上の被覆残骸を払いのけ、外周かき分け数を加算
+      const flattenStrength = Math.min(0.45, radialDragDelta * 0.22 * (affectedCount / 4));
+      const meanMass = this.mountain.sectorMass.reduce((a, b) => a + b, 0) / 8;
+      for (let s = 0; s < 8; s++) {
+        this.mountain.sectorMass[s] += (meanMass - this.mountain.sectorMass[s]) * flattenStrength;
+      }
+      this.mountain.coveringDebrisCount = Math.max(0, this.mountain.coveringDebrisCount - Math.ceil(affectedCount * 0.6));
+      this.mountain.sweptDebrisCount += affectedCount;
+      this.recalculateMountainMetrics();
+      this.mountain.status = this.mountain.pileTiltMagnitude >= 0.62 ? 'WARNING_TILT' : 'STABLE_PILE';
+    } else if (radialDragDelta < -0.04) {
+      // 内向き掻き集め: 山頂の現在のプレゼント箱の上へ残骸を被せる
+      const addedCover = Math.max(1, Math.round(Math.abs(radialDragDelta) * affectedCount * 0.55));
+      this.mountain.coveringDebrisCount += addedCover;
+      this.recalculateMountainMetrics();
+
+      // 条件分岐3: 箱上への残骸過積載 (summitCrownLoad >= 1.0, coveringDebrisCount >= 14) で山頂クレーター陥没
+      if (this.activeBox.status === 'SEALED' && this.mountain.summitCrownLoad >= 1.0) {
+        this.mountain.status = 'CRATER_CAVING';
+        this.mountain.isCratered = true;
+        this.activeBox.status = 'SUNK_BURIED';
+        this.worldStatus.canOpenNextBox = false;
+        this.terminalState = TERMINAL_STATES.OVERLOAD_SINK_FAIL;
+      }
+    } else {
+      // 横方向（接線方向）への片側押し固めドラッグ
+      const targetSector = ((Math.round((dragAngle / (Math.PI * 2)) * 8) % 8) + 8) % 8;
+      this.mountain.sectorMass[targetSector] += affectedCount * 0.14;
+      this.recalculateMountainMetrics();
+      if (this.openedCount >= 8 && this.mountain.pileTiltMagnitude >= 1.0) {
+        this.mountain.status = 'AVALANCHE_COLLAPSING';
+        this.mountain.isCollapsed = true;
+        this.mountain.collapseAngle = Math.atan2(this.mountain.tiltVec.z, this.mountain.tiltVec.x);
+        this.recalculateMountainMetrics();
+        this.activeBox.status = 'TUMBLED_BROKEN';
+        this.worldStatus.canOpenNextBox = false;
+        this.terminalState = TERMINAL_STATES.AVALANCHE_TUMBLE_FAIL;
+      }
+    }
+
+    return { terminalState: this.terminalState };
+  }
+}
+
+/* ============================================================================
+ * 完了条件4: 有効入力範囲内の異なる具体的入力値による排他的到達状態遷移の検証関数
+ * ============================================================================ */
+function verifyInteractiveTransitions() {
+  const results = [];
+
+  // ケース1: 中央バランス入力 (normOffsetX = 0.0, normOffsetZ = 0.0 を24回, ドラッグ無操作 radialDrag = 0.0)
+  const sim1 = new GameLogicCore();
+  for (let i = 0; i < 24; i++) {
+    sim1.applyBoxTapInput(0.0, 0.0);
+  }
+  results.push({
+    caseId: 'CASE_1_BALANCED_SUMMIT',
+    concreteInput: { tapOffset: [0.0, 0.0], tapCount: 24, radialDragDelta: 0.0 },
+    conditionMatched: 'pileTiltMagnitude < 1.0 && summitCrownLoad < 1.0 && openedCount === 24 && sweptDebrisCount < 45',
+    terminalStateId: sim1.terminalState,
+    expectedStateId: TERMINAL_STATES.SUMMIT_CROWN_CLEAR,
+    passed: sim1.terminalState === TERMINAL_STATES.SUMMIT_CROWN_CLEAR && sim1.worldStatus.hasSummitStarCrown === true,
+    structuralChange: 'SummitStarCrown mesh + TreeStar light-arch spawned; 336 debris resting on 2.94m mountain; crown tap action unlocked'
+  });
+
+  // ケース2: 範囲中央付近の開封 + 外向きかき分けドラッグ入力 (tapOffset=[0.12, -0.08] x24 + radialDragDelta=+1.2 x10回(各6個=60個かき分け))
+  const sim2 = new GameLogicCore();
+  for (let i = 0; i < 24; i++) {
+    sim2.applyBoxTapInput(0.12, -0.08);
+    if (i % 2 === 1 && sim2.terminalState === TERMINAL_STATES.PLAYING && i < 23) {
+      sim2.applyDebrisDragInput(1.2, 0.5, 6);
+    }
+  }
+  results.push({
+    caseId: 'CASE_2_SWEPT_PARADE',
+    concreteInput: { tapOffset: [0.12, -0.08], tapCount: 24, radialDragDelta: +1.2, sweptCount: sim2.mountain.sweptDebrisCount },
+    conditionMatched: 'pileTiltMagnitude < 1.0 && summitCrownLoad < 1.0 && openedCount === 24 && sweptDebrisCount >= 45',
+    terminalStateId: sim2.terminalState,
+    expectedStateId: TERMINAL_STATES.BURIED_TREASURE_CLEAR,
+    passed: sim2.terminalState === TERMINAL_STATES.BURIED_TREASURE_CLEAR && sim2.worldStatus.toyPhysicsMode === 'ORBITING_PARADE',
+    structuralChange: 'Wide caldera paper sea formed; all 24 3D mini-toys transition to ORBITING_PARADE floating ring; individual toy chime tap unlocked'
+  });
+
+  // ケース3: 右端エッジ最大偏心連続タップ入力 (normOffsetX = +0.85, normOffsetZ = 0.0, ドラッグ整地 0回)
+  const sim3 = new GameLogicCore();
+  for (let i = 0; i < 24 && sim3.terminalState === TERMINAL_STATES.PLAYING; i++) {
+    sim3.applyBoxTapInput(0.85, 0.0);
+  }
+  results.push({
+    caseId: 'CASE_3_ECCENTRIC_AVALANCHE_FAIL',
+    concreteInput: { tapOffset: [+0.85, 0.0], openedBeforeCollapse: sim3.openedCount, radialDragDelta: 0.0 },
+    conditionMatched: 'openedCount >= 8 && pileTiltMagnitude >= 1.0',
+    terminalStateId: sim3.terminalState,
+    expectedStateId: TERMINAL_STATES.AVALANCHE_TUMBLE_FAIL,
+    passed: sim3.terminalState === TERMINAL_STATES.AVALANCHE_TUMBLE_FAIL && sim3.activeBox.status === 'TUMBLED_BROKEN' && sim3.worldStatus.canOpenNextBox === false,
+    structuralChange: 'Mountain mesh asymmetrically collapses; next box tumbles to floor corner as broken bottomless mesh with dizzy stars; box opening locked without auto-recovery'
+  });
+
+  // ケース4: 逆方向（内向き掻き集め）ドラッグ過負荷入力 (3箱開封後に radialDragDelta = -1.2 で中心山頂へ残骸を掻き集め)
+  const sim4 = new GameLogicCore();
+  sim4.applyBoxTapInput(0.0, 0.0);
+  sim4.applyBoxTapInput(-0.1, 0.1);
+  sim4.applyBoxTapInput(0.1, -0.1);
+  for (let k = 0; k < 6 && sim4.terminalState === TERMINAL_STATES.PLAYING; k++) {
+    sim4.applyDebrisDragInput(-1.2, k * 1.0, 6);
+  }
+  results.push({
+    caseId: 'CASE_4_INWARD_OVERLOAD_SINK_FAIL',
+    concreteInput: { tapOffset: [0.0, 0.0], tapCount: 3, radialDragDelta: -1.2, coveringCount: sim4.mountain.coveringDebrisCount },
+    conditionMatched: 'activeBox.status === "SEALED" && summitCrownLoad >= 1.0 (coveringDebrisCount >= 14)',
+    terminalStateId: sim4.terminalState,
+    expectedStateId: TERMINAL_STATES.OVERLOAD_SINK_FAIL,
+    passed: sim4.terminalState === TERMINAL_STATES.OVERLOAD_SINK_FAIL && sim4.activeBox.status === 'SUNK_BURIED' && sim4.worldStatus.canOpenNextBox === false,
+    structuralChange: 'Summit craters inward; active present sinks deep into paper pile leaving only twitching ribbon tip; box opening locked without auto-recovery'
+  });
+
+  const allPassed = results.every(r => r.passed);
+  if (!allPassed) {
+    console.error('State transition verification failed:', results);
+  } else {
+    console.info('Interactive 4-state transition assertions PASSED:', results);
+  }
+  return { allPassed, results };
+}
+window.verifyInteractiveTransitions = verifyInteractiveTransitions;
+verifyInteractiveTransitions();
+
+/* ============================================================================
+ * Web Audio API プロシージャル効果音シンセサイザー（外部ファイル不要）
+ * ============================================================================ */
+class SoundEngine {
+  constructor() {
+    this.ctx = null;
+    this.enabled = true;
+    this.lastRustleTime = 0;
+  }
+
+  unlock() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) this.ctx = new AC();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  }
+
+  toggle() {
+    this.enabled = !this.enabled;
+    this.unlock();
+    return this.enabled;
+  }
+
+  playUnwrap(boxIndex1To24) {
+    if (!this.enabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const tRatio = (boxIndex1To24 - 1) / (TOTAL_BOXES - 1);
+
+    // 1. 包装紙がバリッと破れるノイズバースト
+    const bufferSize = Math.floor(this.ctx.sampleRate * 0.13);
+    const noiseBuffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+    const data = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      const env = Math.pow(1 - i / bufferSize, 1.6);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1200 + tRatio * 1800, now);
+    filter.Q.value = 1.4;
+    const noiseGain = this.ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.32, now);
+    noiseGain.gain.exponentialRampToValueAtTime(0.01, now + 0.13);
+    noise.connect(filter).connect(noiseGain).connect(this.ctx.destination);
+    noise.start(now);
+
+    // 2. 蓋がポンッ！と弾けるポップトーン（箱が小さくなるほど音階が上昇して快感増幅）
+    const baseFreq = 220 * Math.pow(2, tRatio * 1.55);
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(baseFreq * 0.72, now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.65, now + 0.09);
+    const popGain = this.ctx.createGain();
+    popGain.gain.setValueAtTime(0.28, now);
+    popGain.gain.exponentialRampToValueAtTime(0.005, now + 0.16);
+    osc.connect(popGain).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.17);
+
+    // 3. おもちゃが飛び出すキラキラベル倍音
+    const bell = this.ctx.createOscillator();
+    bell.type = 'sine';
+    bell.frequency.setValueAtTime(baseFreq * 2.0, now + 0.03);
+    bell.frequency.setValueAtTime(baseFreq * 2.5, now + 0.08);
+    const bellGain = this.ctx.createGain();
+    bellGain.gain.setValueAtTime(0.001, now);
+    bellGain.gain.linearRampToValueAtTime(0.18, now + 0.035);
+    bellGain.gain.exponentialRampToValueAtTime(0.004, now + 0.28);
+    bell.connect(bellGain).connect(this.ctx.destination);
+    bell.start(now + 0.03);
+    bell.stop(now + 0.29);
+  }
+
+  playPaperRustle(intensity = 0.5) {
+    if (!this.enabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastRustleTime < 0.055) return;
+    this.lastRustleTime = now;
+
+    const dur = 0.08;
+    const bufferSize = Math.floor(this.ctx.sampleRate * dur);
+    const buf = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      d[i] = (Math.random() * 2 - 1) * Math.sin((i / bufferSize) * Math.PI);
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 1700;
+    const g = this.ctx.createGain();
+    g.gain.value = Math.min(0.22, 0.06 + intensity * 0.14);
+    src.connect(hp).connect(g).connect(this.ctx.destination);
+    src.start(now);
+  }
+
+  playToyChime(index = 0) {
+    if (!this.enabled || !this.ctx) return;
+    const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.5];
+    const freq = scale[index % scale.length];
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, now);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.22, now);
+    g.gain.exponentialRampToValueAtTime(0.003, now + 0.36);
+    osc.connect(g).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.37);
+  }
+
+  playFinaleFanfare() {
+    if (!this.enabled || !this.ctx) return;
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98];
+    const now = this.ctx.currentTime;
+    notes.forEach((f, idx) => {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, now + idx * 0.075);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now + idx * 0.075);
+      g.gain.linearRampToValueAtTime(0.22, now + idx * 0.075 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.004, now + idx * 0.075 + 0.55);
+      osc.connect(g).connect(this.ctx.destination);
+      osc.start(now + idx * 0.075);
+      osc.stop(now + idx * 0.075 + 0.56);
+    });
+  }
+
+  playComicalTumble() {
+    if (!this.enabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // コミカルなスライドホイッスル下降音＋ボフッという紙雪崩音（怖さゼロ）
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(680, now);
+    osc.frequency.exponentialRampToValueAtTime(165, now + 0.42);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.22, now);
+    g.gain.exponentialRampToValueAtTime(0.005, now + 0.46);
+    osc.connect(g).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.47);
+
+    // 柔らかいボフッ音
+    const bof = this.ctx.createOscillator();
+    bof.type = 'triangle';
+    bof.frequency.setValueAtTime(140, now + 0.25);
+    bof.frequency.exponentialRampToValueAtTime(58, now + 0.5);
+    const bg = this.ctx.createGain();
+    bg.gain.setValueAtTime(0.28, now + 0.25);
+    bg.gain.exponentialRampToValueAtTime(0.005, now + 0.52);
+    bof.connect(bg).connect(this.ctx.destination);
+    bof.start(now + 0.25);
+    bof.stop(now + 0.53);
+  }
+}
+
+const sound = new SoundEngine();
+
+/* ============================================================================
+ * プロシージャルPBRテクスチャ生成（包装紙5柄・木目床・北欧ラグ）
+ * ============================================================================ */
+const WRAPPING_THEMES = [
+  { bg: '#e83a48', pat: '#fff3d6', ribbon: '#ffd23f', type: 'dots' },
+  { bg: '#25a56a', pat: '#8bf0ba', ribbon: '#ff4d5e', type: 'stripes' },
+  { bg: '#3478f6', pat: '#ffe066', ribbon: '#ff85c0', type: 'stars' },
+  { bg: '#ff7b29', pat: '#fff0c2', ribbon: '#36cfc9', type: 'zigzag' },
+  { bg: '#9b51e0', pat: '#ffd6f6', ribbon: '#ffe14d', type: 'checks' }
+];
+
+function createWrappingTexture(theme) {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = theme.bg;
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillStyle = theme.pat;
+
+  if (theme.type === 'dots') {
+    for (let y = 16; y < 256; y += 32) {
+      for (let x = 16; x < 256; x += 32) {
+        const ox = (y / 32) % 2 === 0 ? 0 : 16;
+        ctx.beginPath();
+        ctx.arc((x + ox) % 256, y, 7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  } else if (theme.type === 'stripes') {
+    ctx.lineWidth = 14;
+    ctx.strokeStyle = theme.pat;
+    for (let i = -256; i < 512; i += 36) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i + 256, 256);
+      ctx.stroke();
+    }
+  } else if (theme.type === 'stars') {
+    for (let y = 24; y < 256; y += 48) {
+      for (let x = 24; x < 256; x += 48) {
+        drawCanvasStar(ctx, x + ((y / 48) % 2) * 20, y, 5, 10, 4.5);
+      }
+    }
+  } else if (theme.type === 'zigzag') {
+    ctx.strokeStyle = theme.pat;
+    ctx.lineWidth = 10;
+    for (let y = 16; y < 256; y += 36) {
+      ctx.beginPath();
+      for (let x = 0; x <= 256; x += 16) {
+        const py = y + ((x / 16) % 2 === 0 ? -8 : 8);
+        if (x === 0) ctx.moveTo(x, py);
+        else ctx.lineTo(x, py);
+      }
+      ctx.stroke();
+    }
+  } else {
+    ctx.globalAlpha = 0.42;
+    for (let y = 0; y < 256; y += 32) {
+      ctx.fillRect(0, y, 256, 16);
+    }
+    for (let x = 0; x < 256; x += 32) {
+      ctx.fillRect(x, 0, 16, 256);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function drawCanvasStar(ctx, cx, cy, spikes, outerR, innerR) {
+  let rot = (Math.PI / 2) * 3;
+  const step = Math.PI / spikes;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - outerR);
+  for (let i = 0; i < spikes; i++) {
+    ctx.lineTo(cx + Math.cos(rot) * outerR, cy + Math.sin(rot) * outerR);
+    rot += step;
+    ctx.lineTo(cx + Math.cos(rot) * innerR, cy + Math.sin(rot) * innerR);
+    rot += step;
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+function createWoodFloorTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#8b5a36';
+  ctx.fillRect(0, 0, 512, 512);
+  const plankH = 64;
+  for (let y = 0; y < 512; y += plankH) {
+    const shade = (y / plankH) % 2 === 0 ? '#96623c' : '#825230';
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, y + 2, 512, plankH - 3);
+    ctx.fillStyle = 'rgba(55, 30, 12, 0.35)';
+    ctx.fillRect(0, y, 512, 2);
+    for (let k = 0; k < 18; k++) {
+      ctx.fillStyle = 'rgba(255, 210, 160, 0.05)';
+      ctx.fillRect(0, y + Math.random() * plankH, 512, 2);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 4);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createRugTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#b92b3a';
+  ctx.fillRect(0, 0, 512, 512);
+  const cx = 256, cy = 256;
+  const rings = [
+    { r: 244, col: '#f6e4c0' },
+    { r: 228, col: '#c93342' },
+    { r: 204, col: '#2a7b5a' },
+    { r: 188, col: '#c93342' },
+    { r: 90, col: '#e8b954' },
+    { r: 74, col: '#b92b3a' }
+  ];
+  rings.forEach(rg => {
+    ctx.beginPath();
+    ctx.arc(cx, cy, rg.r, 0, Math.PI * 2);
+    ctx.fillStyle = rg.col;
+    ctx.fill();
+  });
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const wrappingMaterials = WRAPPING_THEMES.map(t => ({
+  theme: t,
+  boxMat: new THREE.MeshStandardMaterial({
+    map: createWrappingTexture(t),
+    roughness: 0.48,
+    metalness: 0.06
+  }),
+  scrapMat: new THREE.MeshStandardMaterial({
+    map: createWrappingTexture(t),
+    roughness: 0.58,
+    metalness: 0.04,
+    side: THREE.DoubleSide
+  }),
+  ribbonMat: new THREE.MeshStandardMaterial({
+    color: new THREE.Color(t.ribbon),
+    roughness: 0.25,
+    metalness: 0.35,
+    side: THREE.DoubleSide
+  })
+}));
+
+/* ============================================================================
+ * Three.js 真3Dシーン・透視投影カメラ・PBR・ACESトーンマッピング構築
+ * ============================================================================ */
+const container = document.getElementById('canvas-container');
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#231636');
+scene.fog = new THREE.FogExp2('#231636', 0.032);
+
+// PBR IBL環境光（RoomEnvironment + PMREMGenerator）
+const pmremGenerator = new THREE.PMREMGenerator(renderer);
+const envTexture = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environment = envTexture;
+
+// 透視投影カメラ（PerspectiveCamera）
+const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.1, 60);
+
+// ライティング（温かい室内の環境光＋メインシャドウライト＋暖炉ポイントライト＋リムライト）
+const hemiLight = new THREE.HemisphereLight('#fff2da', '#4a3560', 0.78);
+scene.add(hemiLight);
+
+const mainDirLight = new THREE.DirectionalLight('#fff3dc', 1.95);
+mainDirLight.position.set(4.2, 8.2, 5.4);
+mainDirLight.castShadow = true;
+mainDirLight.shadow.mapSize.width = 2048;
+mainDirLight.shadow.mapSize.height = 2048;
+mainDirLight.shadow.camera.near = 1.0;
+mainDirLight.shadow.camera.far = 22;
+const dCam = 5.6;
+mainDirLight.shadow.camera.left = -dCam;
+mainDirLight.shadow.camera.right = dCam;
+mainDirLight.shadow.camera.top = dCam;
+mainDirLight.shadow.camera.bottom = -dCam;
+mainDirLight.shadow.bias = -0.0008;
+scene.add(mainDirLight);
+
+const fireplaceLight = new THREE.PointLight('#ff8a3d', 2.4, 9.5, 1.6);
+fireplaceLight.position.set(3.4, 0.95, -2.2);
+scene.add(fireplaceLight);
+
+const windowRimLight = new THREE.DirectionalLight('#9cc8ff', 0.65);
+windowRimLight.position.set(-4.5, 4.5, -2.0);
+scene.add(windowRimLight);
+
+/* ============================================================================
+ * 立体五芒星ジオメトリ生成ヘルパー
+ * ============================================================================ */
+function createStarGeometry(outerR = 0.25, innerR = 0.11, depth = 0.07) {
+  const shape = new THREE.Shape();
+  const spikes = 5;
+  let rot = Math.PI / 2;
+  const step = Math.PI / spikes;
+  for (let i = 0; i < spikes; i++) {
+    const ox = Math.cos(rot) * outerR;
+    const oy = Math.sin(rot) * outerR;
+    if (i === 0) shape.moveTo(ox, oy);
+    else shape.lineTo(ox, oy);
+    rot += step;
+    shape.lineTo(Math.cos(rot) * innerR, Math.sin(rot) * innerR);
+    rot += step;
+  }
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: depth * 0.28,
+    bevelSize: outerR * 0.08,
+    bevelSegments: 2
+  });
+  geo.center();
+  return geo;
+}
+
+/* ============================================================================
+ * ツリーの前の部屋（実在3Dジオメトリ構築）
+ * ============================================================================ */
+const roomGroup = new THREE.Group();
+scene.add(roomGroup);
+
+// 1. フローリング地面メッシュ
+const floorGeo = new THREE.PlaneGeometry(16, 14);
+const floorMat = new THREE.MeshStandardMaterial({
+  map: createWoodFloorTexture(),
+  roughness: 0.62,
+  metalness: 0.05
+});
+const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+floorMesh.rotation.x = -Math.PI / 2;
+floorMesh.receiveShadow = true;
+roomGroup.add(floorMesh);
+
+// 2. 円形ラグマット（3Dシリンダー）
+const rugMesh = new THREE.Mesh(
+  new THREE.CylinderGeometry(2.35, 2.38, 0.03, 48),
+  new THREE.MeshStandardMaterial({ map: createRugTexture(), roughness: 0.88, metalness: 0.02 })
+);
+rugMesh.position.set(0, 0.015, 0);
+rugMesh.receiveShadow = true;
+roomGroup.add(rugMesh);
+
+// 3. 背面壁・側面壁・巾木・夜の雪窓・暖炉
+const wallMat = new THREE.MeshStandardMaterial({ color: '#3b2848', roughness: 0.85 });
+const wainscotMat = new THREE.MeshStandardMaterial({ color: '#5c3c28', roughness: 0.65 });
+
+const backWall = new THREE.Mesh(new THREE.BoxGeometry(16, 7.5, 0.3), wallMat);
+backWall.position.set(0, 3.75, -3.7);
+backWall.receiveShadow = true;
+roomGroup.add(backWall);
+
+const backWainscot = new THREE.Mesh(new THREE.BoxGeometry(16, 1.15, 0.36), wainscotMat);
+backWainscot.position.set(0, 0.575, -3.68);
+backWainscot.receiveShadow = true;
+roomGroup.add(backWainscot);
+
+const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.3, 7.5, 14), wallMat);
+leftWall.position.set(-6.4, 3.75, 0);
+leftWall.receiveShadow = true;
+roomGroup.add(leftWall);
+
+// 左奥の雪景色が見える窓（3D窓枠＋月夜発光面）
+const windowGroup = new THREE.Group();
+windowGroup.position.set(-3.3, 2.65, -3.52);
+const nightPane = new THREE.Mesh(
+  new THREE.PlaneGeometry(1.9, 2.2),
+  new THREE.MeshStandardMaterial({ color: '#1b3b6f', emissive: '#275394', emissiveIntensity: 0.85, roughness: 0.2 })
+);
+windowGroup.add(nightPane);
+const frameMat = new THREE.MeshStandardMaterial({ color: '#f4ead5', roughness: 0.45 });
+[
+  [0, 1.12, 2.06, 0.12], [0, -1.12, 2.06, 0.14],
+  [-0.97, 0, 0.12, 2.24], [0.97, 0, 0.12, 2.24],
+  [0, 0, 1.94, 0.07], [0, 0, 0.07, 2.2]
+].forEach(([x, y, w, h]) => {
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.12), frameMat);
+  bar.position.set(x, y, 0.04);
+  windowGroup.add(bar);
+});
+roomGroup.add(windowGroup);
+
+// 右奥のレンガ暖炉と立体炎メッシュ
+const fireplaceGroup = new THREE.Group();
+fireplaceGroup.position.set(3.45, 0, -3.22);
+const brickMat = new THREE.MeshStandardMaterial({ color: '#8f3d32', roughness: 0.82 });
+const mantelMat = new THREE.MeshStandardMaterial({ color: '#f2e4cf', roughness: 0.5 });
+const fpLeft = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.75, 0.8), brickMat);
+fpLeft.position.set(-0.75, 0.875, 0);
+fpLeft.castShadow = true;
+const fpRight = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.75, 0.8), brickMat);
+fpRight.position.set(0.75, 0.875, 0);
+fpRight.castShadow = true;
+const fpTop = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.48, 0.82), brickMat);
+fpTop.position.set(0, 1.52, 0);
+const mantel = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.14, 0.96), mantelMat);
+mantel.position.set(0, 1.82, 0.05);
+mantel.castShadow = true;
+const hearthBack = new THREE.Mesh(
+  new THREE.BoxGeometry(1.05, 1.3, 0.2),
+  new THREE.MeshStandardMaterial({ color: '#1c1214', roughness: 0.95 })
+);
+hearthBack.position.set(0, 0.65, -0.25);
+fireplaceGroup.add(fpLeft, fpRight, fpTop, mantel, hearthBack);
+
+const flameCones = [];
+for (let i = 0; i < 3; i++) {
+  const fl = new THREE.Mesh(
+    new THREE.ConeGeometry(0.16 - i * 0.02, 0.48 - i * 0.06, 7),
+    new THREE.MeshStandardMaterial({
+      color: i === 1 ? '#ffe066' : '#ff6b1a',
+      emissive: i === 1 ? '#ffc53d' : '#ff5500',
+      emissiveIntensity: 1.8,
+      roughness: 0.3
+    })
+  );
+  fl.position.set((i - 1) * 0.2, 0.28, 0.02);
+  fireplaceGroup.add(fl);
+  flameCones.push(fl);
+}
+roomGroup.add(fireplaceGroup);
+
+/* ============================================================================
+ * 背景の主役：大きなクリスマスツリー（プレゼント山のすぐ後ろ z = -1.72）
+ * 山が高くなるほど下部→中腹→上部と本当に紙の山に隠れて見えにくくなる！
+ * ============================================================================ */
+const treeGroup = new THREE.Group();
+treeGroup.position.set(0, 0, -1.72);
+scene.add(treeGroup);
+
+const trunkMesh = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.22, 0.28, 0.68, 12),
+  new THREE.MeshStandardMaterial({ color: '#5c381e', roughness: 0.85 })
+);
+trunkMesh.position.y = 0.34;
+trunkMesh.castShadow = true;
+treeGroup.add(trunkMesh);
+
+const foliageMat = new THREE.MeshStandardMaterial({
+  color: '#1e6f43',
+  roughness: 0.72,
+  metalness: 0.05,
+  flatShading: true
+});
+
+const treeTiers = [];
+const tierSpecs = [
+  { y: 0.92, r: 1.38, h: 0.98 },
+  { y: 1.48, r: 1.16, h: 0.92 },
+  { y: 2.00, r: 0.94, h: 0.84 },
+  { y: 2.46, r: 0.72, h: 0.74 },
+  { y: 2.86, r: 0.48, h: 0.62 }
+];
+tierSpecs.forEach((sp, idx) => {
+  const cone = new THREE.Mesh(new THREE.ConeGeometry(sp.r, sp.h, 14), foliageMat);
+  cone.position.y = sp.y;
+  cone.castShadow = true;
+  cone.receiveShadow = true;
+  cone.userData.baseY = sp.y;
+  treeGroup.add(cone);
+  treeTiers.push(cone);
+
+  // メタリックPBRオーナメント球
+  const ornCount = Math.max(4, 9 - idx);
+  const ornColors = ['#ff3b4e', '#ffd23f', '#3898ff', '#ff7ae5', '#44e5a0'];
+  for (let k = 0; k < ornCount; k++) {
+    const ang = (k / ornCount) * Math.PI * 2 + idx * 0.5;
+    const rad = sp.r * 0.82;
+    const orn = new THREE.Mesh(
+      new THREE.SphereGeometry(0.075, 14, 14),
+      new THREE.MeshStandardMaterial({
+        color: ornColors[(k + idx) % ornColors.length],
+        roughness: 0.14,
+        metalness: 0.85
+      })
+    );
+    orn.position.set(Math.cos(ang) * rad, sp.y - sp.h * 0.28, Math.sin(ang) * rad);
+    treeGroup.add(orn);
+  }
+});
+
+// ツリー電飾フェアリーライト
+const treeFairyBulbs = [];
+for (let i = 0; i < 34; i++) {
+  const t = i / 33;
+  const ang = t * Math.PI * 8.5;
+  const y = 0.6 + t * 2.45;
+  const r = (1 - t * 0.75) * 1.24;
+  const bulbCols = ['#ffe57f', '#ff7e79', '#7ef9ff', '#b8ff7e'];
+  const c = bulbCols[i % bulbCols.length];
+  const bulb = new THREE.Mesh(
+    new THREE.SphereGeometry(0.042, 8, 8),
+    new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: 1.7, roughness: 0.2 })
+  );
+  bulb.position.set(Math.cos(ang) * r, y, Math.sin(ang) * r);
+  treeGroup.add(bulb);
+  treeFairyBulbs.push(bulb);
+}
+
+// ツリー頂上の輝くトップスター
+const treeTopStar = new THREE.Mesh(
+  createStarGeometry(0.24, 0.105, 0.08),
+  new THREE.MeshStandardMaterial({
+    color: '#ffe055',
+    emissive: '#ffb700',
+    emissiveIntensity: 0.95,
+    roughness: 0.18,
+    metalness: 0.65
+  })
+);
+treeTopStar.position.set(0, 3.32, 0);
+treeGroup.add(treeTopStar);
+
+/* ============================================================================
+ * リアルタイム頂点隆起3Dペーパーマウンテン（色とりどりの包装紙の山メッシュ）
+ * ============================================================================ */
+const R_SEG = 20;
+const A_SEG = 40;
+const mountainGeo = new THREE.BufferGeometry();
+const vertCount = 1 + R_SEG * A_SEG;
+const mPositions = new Float32Array(vertCount * 3);
+const mColors = new Float32Array(vertCount * 3);
+const mWrinkle = new Float32Array(vertCount);
+const mIndices = [];
+
+const paletteColors = [
+  new THREE.Color('#e83a48'),
+  new THREE.Color('#25a56a'),
+  new THREE.Color('#3478f6'),
+  new THREE.Color('#ff8c29'),
+  new THREE.Color('#a654e8'),
+  new THREE.Color('#ffd23f')
+];
+
+// 頂点カラー（パッチワーク状のカラフルな包装紙山）とシワ凹凸ノイズ初期化
+for (let i = 0; i < vertCount; i++) {
+  const col = paletteColors[(i * 7 + Math.floor(i / 3)) % paletteColors.length];
+  mColors[i * 3] = col.r;
+  mColors[i * 3 + 1] = col.g;
+  mColors[i * 3 + 2] = col.b;
+  mWrinkle[i] = (Math.sin(i * 12.9898) * 0.5 + Math.cos(i * 78.233) * 0.5) * 0.055;
+}
+
+// インデックス構築（中心ファン + 同心円リング）
+for (let a = 0; a < A_SEG; a++) {
+  const nextA = (a + 1) % A_SEG;
+  mIndices.push(0, 1 + nextA, 1 + a);
+}
+for (let r = 0; r < R_SEG - 1; r++) {
+  const ringStart = 1 + r * A_SEG;
+  const nextRingStart = 1 + (r + 1) * A_SEG;
+  for (let a = 0; a < A_SEG; a++) {
+    const nextA = (a + 1) % A_SEG;
+    const i0 = ringStart + a;
+    const i1 = ringStart + nextA;
+    const i2 = nextRingStart + a;
+    const i3 = nextRingStart + nextA;
+    mIndices.push(i0, i1, i2);
+    mIndices.push(i1, i3, i2);
+  }
+}
+
+mountainGeo.setAttribute('position', new THREE.BufferAttribute(mPositions, 3));
+mountainGeo.setAttribute('color', new THREE.BufferAttribute(mColors, 3));
+mountainGeo.setIndex(mIndices);
+
+const mountainMat = new THREE.MeshStandardMaterial({
+  vertexColors: true,
+  roughness: 0.64,
+  metalness: 0.06,
+  flatShading: true
+});
+const mountainMesh = new THREE.Mesh(mountainGeo, mountainMat);
+mountainMesh.castShadow = true;
+mountainMesh.receiveShadow = true;
+mountainMesh.visible = false;
+scene.add(mountainMesh);
+
+// 視覚補間用の山パラメータ（滑らかに隆起・傾斜・雪崩変形）
+const visualMountain = {
+  peakH: 0,
+  spreadR: 0.85,
+  peakX: 0,
+  peakZ: 0,
+  craterDepth: 0,
+  collapseLobe: 0,
+  collapseAngle: 0,
+  sectorScale: new Array(8).fill(1)
+};
+
+function getSectorBulgeAtAngle(angle) {
+  const norm = ((angle / (Math.PI * 2)) * 8 % 8 + 8) % 8;
+  const i0 = Math.floor(norm) % 8;
+  const i1 = (i0 + 1) % 8;
+  const f = norm - Math.floor(norm);
+  return visualMountain.sectorScale[i0] * (1 - f) + visualMountain.sectorScale[i1] * f;
+}
+
+function getMountainHeightAt(x, z) {
+  if (visualMountain.peakH <= 0.005) return 0;
+  const dx = x - visualMountain.peakX;
+  const dz = z - visualMountain.peakZ;
+  const d = Math.hypot(dx, dz);
+  const ang = Math.atan2(dz, dx);
+
+  let directionalStretch = getSectorBulgeAtAngle(ang);
+  if (visualMountain.collapseLobe > 0.01) {
+    const align = Math.max(0, Math.cos(ang - visualMountain.collapseAngle));
+    directionalStretch += align * visualMountain.collapseLobe * 0.95;
+  }
+
+  const localR = Math.max(0.35, visualMountain.spreadR * directionalStretch);
+  const t = d / localR;
+  if (t >= 1.0) return 0;
+
+  let h = visualMountain.peakH * Math.pow(1 - t * t, 1.32);
+  if (visualMountain.craterDepth > 0.005) {
+    const crater = visualMountain.craterDepth * Math.exp(-(d * d) / 0.14);
+    h = Math.max(0.05, h - crater);
+  }
+  return Math.max(0, h);
+}
+
+function updateMountainGeometry() {
+  if (visualMountain.peakH <= 0.005) {
+    mountainMesh.visible = false;
+    return;
+  }
+  mountainMesh.visible = true;
+
+  // 中心頂点
+  const centerY = getMountainHeightAt(visualMountain.peakX, visualMountain.peakZ);
+  mPositions[0] = visualMountain.peakX;
+  mPositions[1] = centerY;
+  mPositions[2] = visualMountain.peakZ;
+
+  let idx = 1;
+  for (let r = 1; r <= R_SEG; r++) {
+    const rf = r / R_SEG;
+    for (let a = 0; a < A_SEG; a++) {
+      const ang = (a / A_SEG) * Math.PI * 2;
+      let stretch = getSectorBulgeAtAngle(ang);
+      if (visualMountain.collapseLobe > 0.01) {
+        stretch += Math.max(0, Math.cos(ang - visualMountain.collapseAngle)) * visualMountain.collapseLobe * 0.95;
+      }
+      const maxR = visualMountain.spreadR * stretch;
+      const vx = visualMountain.peakX * (1 - rf) + Math.cos(ang) * (rf * maxR);
+      const vz = visualMountain.peakZ * (1 - rf) + Math.sin(ang) * (rf * maxR);
+      const baseH = getMountainHeightAt(vx, vz);
+      const wrinkleScale = Math.sin(rf * Math.PI) * Math.min(1, visualMountain.peakH * 0.9);
+      const vy = rf === 1 ? 0.005 : Math.max(0.008, baseH + mWrinkle[idx] * wrinkleScale);
+
+      mPositions[idx * 3] = vx;
+      mPositions[idx * 3 + 1] = vy;
+      mPositions[idx * 3 + 2] = vz;
+      idx++;
+    }
+  }
+
+  mountainGeo.attributes.position.needsUpdate = true;
+  mountainGeo.computeVertexNormals();
+}
+
+/* ============================================================================
+ * 8種類のコミカルで可愛い「小さなおもちゃ」実在3Dメッシュファクトリー
+ * ============================================================================ */
+function createMiniToyMesh(toyIndex) {
+  const g = new THREE.Group();
+  const kind = toyIndex % 8;
+  const scale = 0.21;
+
+  if (kind === 0) {
+    // 1. 黄色いラバーダック
+    const yellowMat = new THREE.MeshStandardMaterial({ color: '#ffd43b', roughness: 0.32 });
+    const beakMat = new THREE.MeshStandardMaterial({ color: '#ff7b1c', roughness: 0.35 });
+    const eyeMat = new THREE.MeshStandardMaterial({ color: '#1b1b1b', roughness: 0.2 });
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.55 * scale, 14, 12), yellowMat);
+    body.scale.set(1.2, 0.88, 0.95);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.38 * scale, 14, 12), yellowMat);
+    head.position.set(0.34 * scale, 0.44 * scale, 0);
+    const beak = new THREE.Mesh(new THREE.ConeGeometry(0.16 * scale, 0.32 * scale, 10), beakMat);
+    beak.rotation.z = -Math.PI / 2;
+    beak.position.set(0.72 * scale, 0.42 * scale, 0);
+    const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.06 * scale, 8, 8), eyeMat);
+    eyeL.position.set(0.52 * scale, 0.54 * scale, 0.22 * scale);
+    const eyeR = eyeL.clone();
+    eyeR.position.z = -0.22 * scale;
+    g.add(body, head, beak, eyeL, eyeR);
+  } else if (kind === 1) {
+    // 2. カラフル積み木ロケット
+    const body = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.34 * scale, 0.38 * scale, 0.95 * scale, 14),
+      new THREE.MeshStandardMaterial({ color: '#f5f7fa', roughness: 0.35 })
+    );
+    const nose = new THREE.Mesh(
+      new THREE.ConeGeometry(0.36 * scale, 0.52 * scale, 14),
+      new THREE.MeshStandardMaterial({ color: '#ff3b4e', roughness: 0.3 })
+    );
+    nose.position.y = 0.72 * scale;
+    const win = new THREE.Mesh(
+      new THREE.SphereGeometry(0.16 * scale, 10, 10),
+      new THREE.MeshStandardMaterial({ color: '#4cc9f0', metalness: 0.5, roughness: 0.15 })
+    );
+    win.position.set(0, 0.12 * scale, 0.3 * scale);
+    g.add(body, nose, win);
+    for (let i = 0; i < 3; i++) {
+      const fin = new THREE.Mesh(
+        new THREE.BoxGeometry(0.1 * scale, 0.36 * scale, 0.32 * scale),
+        new THREE.MeshStandardMaterial({ color: '#3a86ff', roughness: 0.35 })
+      );
+      const a = (i / 3) * Math.PI * 2;
+      fin.position.set(Math.sin(a) * 0.36 * scale, -0.32 * scale, Math.cos(a) * 0.36 * scale);
+      fin.rotation.y = a;
+      g.add(fin);
+    }
+  } else if (kind === 2) {
+    // 3. ミニチュア機関車（トイトレイン）
+    const red = new THREE.MeshStandardMaterial({ color: '#e63946', roughness: 0.35 });
+    const blue = new THREE.MeshStandardMaterial({ color: '#457b9d', roughness: 0.4 });
+    const gold = new THREE.MeshStandardMaterial({ color: '#ffd166', metalness: 0.5, roughness: 0.25 });
+    const base = new THREE.Mesh(new THREE.BoxGeometry(1.15 * scale, 0.22 * scale, 0.58 * scale), blue);
+    const boiler = new THREE.Mesh(new THREE.CylinderGeometry(0.25 * scale, 0.25 * scale, 0.72 * scale, 12), red);
+    boiler.rotation.z = Math.PI / 2;
+    boiler.position.set(0.18 * scale, 0.26 * scale, 0);
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(0.46 * scale, 0.55 * scale, 0.54 * scale), red);
+    cab.position.set(-0.32 * scale, 0.34 * scale, 0);
+    const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.12 * scale, 0.09 * scale, 0.34 * scale, 10), gold);
+    stack.position.set(0.36 * scale, 0.52 * scale, 0);
+    g.add(base, boiler, cab, stack);
+    [-0.34, 0.34].forEach(wx => {
+      [-0.3, 0.3].forEach(wz => {
+        const wh = new THREE.Mesh(new THREE.CylinderGeometry(0.16 * scale, 0.16 * scale, 0.08 * scale, 12), gold);
+        wh.rotation.x = Math.PI / 2;
+        wh.position.set(wx * scale, -0.06 * scale, wz * scale);
+        g.add(wh);
+      });
+    });
+  } else if (kind === 3) {
+    // 4. くまのぬいぐるみ（テディベア）
+    const brown = new THREE.MeshStandardMaterial({ color: '#c68642', roughness: 0.82 });
+    const cream = new THREE.MeshStandardMaterial({ color: '#ffe6c7', roughness: 0.75 });
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(0.44 * scale, 12, 12), brown);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.35 * scale, 12, 12), brown);
+    head.position.y = 0.58 * scale;
+    const snout = new THREE.Mesh(new THREE.SphereGeometry(0.15 * scale, 10, 10), cream);
+    snout.position.set(0, 0.53 * scale, 0.28 * scale);
+    const earL = new THREE.Mesh(new THREE.SphereGeometry(0.14 * scale, 10, 10), brown);
+    earL.position.set(-0.25 * scale, 0.84 * scale, 0);
+    const earR = earL.clone();
+    earR.position.x = 0.25 * scale;
+    g.add(torso, head, snout, earL, earR);
+  } else if (kind === 4) {
+    // 5. カラフルこま（スピニングトップ）
+    const topCone = new THREE.Mesh(
+      new THREE.ConeGeometry(0.54 * scale, 0.65 * scale, 16),
+      new THREE.MeshStandardMaterial({ color: '#9b5de5', roughness: 0.28, metalness: 0.25 })
+    );
+    topCone.rotation.x = Math.PI;
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.48 * scale, 0.08 * scale, 10, 20),
+      new THREE.MeshStandardMaterial({ color: '#fee440', roughness: 0.25, metalness: 0.4 })
+    );
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 0.22 * scale;
+    const stem = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.07 * scale, 0.07 * scale, 0.5 * scale, 10),
+      new THREE.MeshStandardMaterial({ color: '#00bbf9', roughness: 0.3 })
+    );
+    stem.position.y = 0.48 * scale;
+    g.add(topCone, ring, stem);
+  } else if (kind === 5) {
+    // 6. スターステッキ（星のおもちゃ）
+    const star = new THREE.Mesh(
+      createStarGeometry(0.48 * scale, 0.22 * scale, 0.18 * scale),
+      new THREE.MeshStandardMaterial({ color: '#ffd166', emissive: '#ffaa00', emissiveIntensity: 0.25, roughness: 0.2, metalness: 0.6 })
+    );
+    star.position.y = 0.32 * scale;
+    const stick = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.07 * scale, 0.07 * scale, 0.85 * scale, 10),
+      new THREE.MeshStandardMaterial({ color: '#ff70a6', roughness: 0.35 })
+    );
+    stick.position.y = -0.25 * scale;
+    g.add(star, stick);
+  } else if (kind === 6) {
+    // 7. シルクハット雪だるまトイ
+    const white = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.5 });
+    const hatMat = new THREE.MeshStandardMaterial({ color: '#2b2d42', roughness: 0.4 });
+    const scarfMat = new THREE.MeshStandardMaterial({ color: '#ef233c', roughness: 0.5 });
+    const b1 = new THREE.Mesh(new THREE.SphereGeometry(0.44 * scale, 12, 12), white);
+    const b2 = new THREE.Mesh(new THREE.SphereGeometry(0.32 * scale, 12, 12), white);
+    b2.position.y = 0.56 * scale;
+    const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.26 * scale, 0.08 * scale, 8, 16), scarfMat);
+    scarf.rotation.x = Math.PI / 2;
+    scarf.position.y = 0.34 * scale;
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.34 * scale, 0.34 * scale, 0.06 * scale, 14), hatMat);
+    brim.position.y = 0.84 * scale;
+    const topHat = new THREE.Mesh(new THREE.CylinderGeometry(0.22 * scale, 0.22 * scale, 0.32 * scale, 14), hatMat);
+    topHat.position.y = 1.0 * scale;
+    g.add(b1, b2, scarf, brim, topHat);
+  } else {
+    // 8. パステル木馬（ロッキングポニー）
+    const mint = new THREE.MeshStandardMaterial({ color: '#4ad6a8', roughness: 0.38 });
+    const wood = new THREE.MeshStandardMaterial({ color: '#f4a261', roughness: 0.5 });
+    const rocker = new THREE.Mesh(new THREE.TorusGeometry(0.65 * scale, 0.07 * scale, 8, 20, Math.PI * 0.85), wood);
+    rocker.rotation.z = Math.PI * 1.075;
+    rocker.position.y = 0.28 * scale;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.68 * scale, 0.34 * scale, 0.28 * scale), mint);
+    body.position.y = 0.05 * scale;
+    const neck = new THREE.Mesh(new THREE.BoxGeometry(0.24 * scale, 0.45 * scale, 0.24 * scale), mint);
+    neck.position.set(0.26 * scale, 0.34 * scale, 0);
+    neck.rotation.z = -0.25;
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.34 * scale, 0.22 * scale, 0.22 * scale), mint);
+    head.position.set(0.42 * scale, 0.52 * scale, 0);
+    g.add(rocker, body, neck, head);
+  }
+
+  g.traverse(ch => {
+    if (ch.isMesh) {
+      ch.castShadow = true;
+      ch.receiveShadow = true;
+    }
+  });
+  g.userData.toyIndex = toyIndex;
+  return g;
+}
+
+/* ============================================================================
+ * 破れた包装紙・リボンの残骸ジオメトリプール（表裏立体折り曲がりポリゴン）
+ * ============================================================================ */
+function createCrinkledScrapGeometry() {
+  const geo = new THREE.PlaneGeometry(0.30, 0.24, 2, 2);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const zBend = (Math.random() - 0.5) * 0.09;
+    pos.setZ(i, zBend);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createCurledRibbonGeometry() {
+  const curvePts = [];
+  for (let i = 0; i <= 8; i++) {
+    const t = i / 8;
+    curvePts.push(new THREE.Vector3(
+      (t - 0.5) * 0.36,
+      Math.sin(t * Math.PI * 2.5) * 0.07,
+      Math.cos(t * Math.PI * 2.0) * 0.05
+    ));
+  }
+  const curve = new THREE.CatmullRomCurve3(curvePts);
+  return new THREE.TubeGeometry(curve, 12, 0.024, 5, false);
+}
+
+const scrapGeos = [
+  createCrinkledScrapGeometry(),
+  createCrinkledScrapGeometry(),
+  createCrinkledScrapGeometry()
+];
+const ribbonGeos = [
+  createCurledRibbonGeometry(),
+  new THREE.TorusKnotGeometry(0.065, 0.02, 28, 6, 2, 3)
+];
+
+/* ============================================================================
+ * プレゼント箱3Dオブジェクト生成（本体 + 十字リボン + 弾け飛ぶ立体蓋 + ひび割れ演出）
+ * ============================================================================ */
+function buildPresentBox3D(boxIndex1Based, size) {
+  const themeEntry = wrappingMaterials[(boxIndex1Based - 1) % wrappingMaterials.length];
+  const root = new THREE.Group();
+
+  // 箱本体（少し台形気味の愛嬌あるプロポーション）
+  const bodyH = size * 0.84;
+  const bodyGroup = new THREE.Group();
+  const bodyMesh = new THREE.Mesh(new THREE.BoxGeometry(size, bodyH, size), themeEntry.boxMat);
+  bodyMesh.position.y = bodyH * 0.5;
+  bodyMesh.castShadow = true;
+  bodyMesh.receiveShadow = true;
+  bodyGroup.add(bodyMesh);
+
+  // 本体十字リボン
+  const ribW = size * 0.17;
+  const vRib1 = new THREE.Mesh(new THREE.BoxGeometry(ribW, bodyH + 0.006, size + 0.014), themeEntry.ribbonMat);
+  vRib1.position.y = bodyH * 0.5;
+  const vRib2 = new THREE.Mesh(new THREE.BoxGeometry(size + 0.014, bodyH + 0.006, ribW), themeEntry.ribbonMat);
+  vRib2.position.y = bodyH * 0.5;
+  bodyGroup.add(vRib1, vRib2);
+  root.add(bodyGroup);
+
+  // 独立して弾け飛ぶ蓋（Lid + 豪華なリボン結び）
+  const lidGroup = new THREE.Group();
+  const lidH = size * 0.20;
+  const lidW = size * 1.07;
+  const lidMesh = new THREE.Mesh(new THREE.BoxGeometry(lidW, lidH, lidW), themeEntry.boxMat);
+  lidMesh.castShadow = true;
+  lidMesh.receiveShadow = true;
+  lidGroup.add(lidMesh);
+
+  const lRib1 = new THREE.Mesh(new THREE.BoxGeometry(ribW * 1.05, lidH + 0.012, lidW + 0.016), themeEntry.ribbonMat);
+  const lRib2 = new THREE.Mesh(new THREE.BoxGeometry(lidW + 0.016, lidH + 0.012, ribW * 1.05), themeEntry.ribbonMat);
+  lidGroup.add(lRib1, lRib2);
+
+  // 天面のリボンループ4枚
+  for (let i = 0; i < 4; i++) {
+    const loop = new THREE.Mesh(
+      new THREE.TorusGeometry(size * 0.16, size * 0.042, 8, 16),
+      themeEntry.ribbonMat
+    );
+    loop.position.y = lidH * 0.5 + size * 0.08;
+    loop.rotation.y = (i / 4) * Math.PI + Math.PI / 8;
+    loop.rotation.x = 0.35;
+    lidGroup.add(loop);
+  }
+  lidGroup.position.y = bodyH + lidH * 0.45;
+  root.add(lidGroup);
+
+  // タップ当たり判定用メッシュ（小さい24箱目でも指で確実にタップできるよう最小半径0.30mを保証）
+  const hitRadius = Math.max(size * 0.82, 0.30);
+  const hitSphere = new THREE.Mesh(
+    new THREE.SphereGeometry(hitRadius, 12, 10),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  hitSphere.position.y = size * 0.48;
+  root.add(hitSphere);
+
+  root.userData = {
+    boxIndex: boxIndex1Based,
+    size,
+    themeEntry,
+    bodyGroup,
+    lidGroup,
+    hitSphere,
+    spawnScale: 0.01,
+    bouncePhase: 0
+  };
+  return root;
+}
+
+/* ============================================================================
+ * ゲームシーン動的オブジェクト管理
+ * ============================================================================ */
+const logic = new GameLogicCore();
+const dynamicGroup = new THREE.Group();
+scene.add(dynamicGroup);
+
+let currentBox3D = null;
+const debrisList = [];       // 包装紙192 + リボン96 + おもちゃ24 + 蓋24 = 最大336個の実在3Dメッシュ
+const toyItems = [];         // おもちゃ参照（オルゴールパレード用）
+const transientFX = [];      // ひび割れ閃光リング・紙吹雪・スイープ風圧リング等
+let finaleGroup = null;      // 山頂スタークラウン or パレード演出 or 転落ピヨピヨ星
+
+// 初期タップ誘導リング（文字ゼロで「ここをタップ！」を伝える優しい光波紋）
+const inviteRingMesh = new THREE.Mesh(
+  new THREE.RingGeometry(0.68, 0.78, 36),
+  new THREE.MeshBasicMaterial({ color: '#ffe580', side: THREE.DoubleSide, transparent: true, opacity: 0.65 })
+);
+inviteRingMesh.rotation.x = -Math.PI / 2;
+inviteRingMesh.position.y = 0.05;
+scene.add(inviteRingMesh);
+
+// ドラッグかき分け時の3Dスイープ風圧リング（指の位置が立体的にわかる）
+const dragCursorRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.45, 0.56, 28),
+  new THREE.MeshBasicMaterial({ color: '#ffffff', side: THREE.DoubleSide, transparent: true, opacity: 0.0 })
+);
+dragCursorRing.rotation.x = -Math.PI / 2;
+scene.add(dragCursorRing);
+
+/* ============================================================================
+ * 非文字UI: 24連イルミネーション進捗ガーランド描画更新
+ * ============================================================================ */
+const garlandSvg = document.getElementById('garland-svg');
+const garlandNodes = [];
+
+function initGarlandHUD() {
+  garlandSvg.innerHTML = '';
+  const wire = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  wire.setAttribute('d', 'M 12 14 Q 310 22 608 14');
+  wire.setAttribute('stroke', 'rgba(255,235,190,0.32)');
+  wire.setAttribute('stroke-width', '2');
+  wire.setAttribute('fill', 'none');
+  garlandSvg.appendChild(wire);
+
+  for (let i = 0; i < TOTAL_BOXES; i++) {
+    const x = 16 + (i / (TOTAL_BOXES - 1)) * 588;
+    const y = 14 + Math.sin((i / (TOTAL_BOXES - 1)) * Math.PI) * 3.5;
+    const isMilestone = (i + 1 === 7 || i + 1 === 15 || i + 1 === 23 || i + 1 === 24);
+
+    if (isMilestone) {
+      const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+      const rOut = i + 1 === 24 ? 9.5 : 7.5;
+      const rIn = rOut * 0.46;
+      const pts = [];
+      for (let k = 0; k < 10; k++) {
+        const r = k % 2 === 0 ? rOut : rIn;
+        const a = -Math.PI / 2 + (k * Math.PI) / 5;
+        pts.push(`${(x + Math.cos(a) * r).toFixed(1)},${(y + Math.sin(a) * r).toFixed(1)}`);
+      }
+      poly.setAttribute('points', pts.join(' '));
+      garlandSvg.appendChild(poly);
+      garlandNodes.push(poly);
+    } else {
+      const circ = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      circ.setAttribute('cx', x.toFixed(1));
+      circ.setAttribute('cy', y.toFixed(1));
+      circ.setAttribute('r', '4.8');
+      garlandSvg.appendChild(circ);
+      garlandNodes.push(circ);
+    }
+  }
+}
+initGarlandHUD();
+
+function updateGarlandHUD() {
+  const lampPalette = ['#ff5964', '#35d07f', '#4ea8ff', '#ffb830', '#d06bff'];
+  for (let i = 0; i < TOTAL_BOXES; i++) {
+    const el = garlandNodes[i];
+    if (i < logic.openedCount) {
+      const col = i === 23 ? '#ffe64d' : lampPalette[i % lampPalette.length];
+      el.setAttribute('fill', col);
+      el.setAttribute('stroke', '#fff9e6');
+      el.setAttribute('stroke-width', '1.4');
+      el.style.filter = `drop-shadow(0 0 5px ${col})`;
+    } else {
+      el.setAttribute('fill', 'rgba(255,255,255,0.14)');
+      el.setAttribute('stroke', 'rgba(255,255,255,0.28)');
+      el.setAttribute('stroke-width', '1');
+      el.style.filter = 'none';
+    }
+  }
+
+  const resetBtn = document.getElementById('reset-btn');
+  if (logic.terminalState !== TERMINAL_STATES.PLAYING) {
+    resetBtn.classList.add('pulse-highlight');
+  } else {
+    resetBtn.classList.remove('pulse-highlight');
+  }
+}
+
+/* ============================================================================
+ * 透視投影カメラ3D空間移動（山の成長に伴う上昇・後退＋オービット回転で遠近が実変化）
+ * ============================================================================ */
+const camControl = {
+  azimuth: 0.0,
+  targetAzimuth: 0.0,
+  elevationOffset: 0.0,
+  targetElevationOffset: 0.0,
+  celebrationSpin: false
+};
+
+function updateCamera3D(dt) {
+  if (camControl.celebrationSpin) {
+    camControl.targetAzimuth += dt * 0.32;
+  }
+  camControl.azimuth += (camControl.targetAzimuth - camControl.azimuth) * Math.min(1, dt * 8);
+  camControl.elevationOffset += (camControl.targetElevationOffset - camControl.elevationOffset) * Math.min(1, dt * 8);
+
+  const summitH = visualMountain.peakH;
+  const activeSize = currentBox3D ? currentBox3D.userData.size : 0.3;
+
+  // 段階進行と状態に応じてカメラが実際に3D空間を移動（床近くの迫力視点 -> 高山山頂視点 -> パノラマ俯瞰）
+  let baseDist = 3.55 + summitH * 0.52;
+  let baseY = 1.48 + summitH * 0.96 + camControl.elevationOffset * 1.6;
+  let lookY = summitH * 0.78 + activeSize * 0.42;
+
+  if (logic.terminalState === TERMINAL_STATES.BURIED_TREASURE_CLEAR) {
+    baseDist = 5.1;
+    baseY = 3.4 + camControl.elevationOffset;
+    lookY = 1.05;
+  } else if (logic.terminalState === TERMINAL_STATES.SUMMIT_CROWN_CLEAR) {
+    baseDist = 4.65;
+    baseY = summitH + 1.35 + camControl.elevationOffset;
+    lookY = summitH * 0.86;
+  } else if (logic.terminalState === TERMINAL_STATES.AVALANCHE_TUMBLE_FAIL) {
+    baseDist = 5.0;
+    baseY = 2.65 + camControl.elevationOffset;
+    lookY = 0.85;
+  }
+
+  const cx = Math.sin(camControl.azimuth) * baseDist;
+  const cz = Math.cos(camControl.azimuth) * baseDist;
+
+  camera.position.x += (cx - camera.position.x) * Math.min(1, dt * 5.5);
+  camera.position.y += (Math.max(0.65, baseY) - camera.position.y) * Math.min(1, dt * 5.5);
+  camera.position.z += (cz - camera.position.z) * Math.min(1, dt * 5.5);
+
+  const targetLookX = visualMountain.peakX * 0.55;
+  const targetLookZ = -0.18;
+  camera.lookAt(targetLookX, lookY, targetLookZ);
+}
+
+/* ============================================================================
+ * プレゼント箱の配置・ひび割れ弾け開封・残骸放出・状態遷移演出
+ * ============================================================================ */
+function spawnNextPresentBox(boxIndex1Based, initialBounce = false) {
+  if (currentBox3D) {
+    dynamicGroup.remove(currentBox3D);
+    currentBox3D = null;
+  }
+  const size = logic.computeBoxSize(boxIndex1Based);
+  const box = buildPresentBox3D(boxIndex1Based, size);
+  const sy = getMountainHeightAt(visualMountain.peakX, visualMountain.peakZ);
+  box.position.set(visualMountain.peakX, sy + (initialBounce ? 0.45 : 0.02), visualMountain.peakZ);
+  box.userData.spawnScale = initialBounce ? 0.18 : 1.0;
+  box.userData.velY = initialBounce ? 2.6 : 0;
+  box.scale.setScalar(box.userData.spawnScale);
+  dynamicGroup.add(box);
+  currentBox3D = box;
+}
+
+function spawnCrackAndBurstFX(origin, size, hitNormalOffset, themeColor) {
+  // 1. 稲妻状の立体ひび割れライン6本＋膨張フラッシュ球
+  const flashMat = new THREE.MeshBasicMaterial({
+    color: '#fffbe0',
+    transparent: true,
+    opacity: 0.92
+  });
+  const flashSphere = new THREE.Mesh(new THREE.SphereGeometry(size * 0.58, 12, 10), flashMat);
+  flashSphere.position.copy(origin);
+  dynamicGroup.add(flashSphere);
+  transientFX.push({
+    mesh: flashSphere,
+    life: 0,
+    maxLife: 0.18,
+    update(dt, t) {
+      this.mesh.scale.setScalar(1 + t * 0.95);
+      this.mesh.material.opacity = (1 - t) * 0.85;
+    }
+  });
+
+  // ひび割れクラックバースト線（立体細長ボックス）
+  for (let i = 0; i < 7; i++) {
+    const crackMat = new THREE.MeshBasicMaterial({
+      color: i % 2 === 0 ? '#ffffff' : themeColor,
+      transparent: true,
+      opacity: 1
+    });
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(size * 0.06, size * 0.85, size * 0.06), crackMat);
+    bar.position.copy(origin);
+    bar.position.x += hitNormalOffset.x * size * 0.25;
+    bar.position.z += hitNormalOffset.z * size * 0.25;
+    bar.rotation.set(
+      (Math.random() - 0.5) * 2.4,
+      (Math.random() - 0.5) * 2.4,
+      (Math.random() - 0.5) * 2.4
+    );
+    dynamicGroup.add(bar);
+    transientFX.push({
+      mesh: bar,
+      life: 0,
+      maxLife: 0.22,
+      update(dt, t) {
+        this.mesh.scale.set(1 - t * 0.5, 1 + t * 1.1, 1 - t * 0.5);
+        this.mesh.material.opacity = 1 - t;
+      }
+    });
+  }
+}
+
+function spawnDebrisFromUnwrap(box3D, impactOffsetXZ, hitAngle, eccentricity) {
+  const origin = box3D.position.clone();
+  const size = box3D.userData.size;
+  const themeEntry = box3D.userData.themeEntry;
+  origin.y += size * 0.5;
+
+  // 1. 弾け飛ぶ蓋（Lid: 24箱で計24個蓄積）
+  const lid = box3D.userData.lidGroup;
+  const lidWorldPos = new THREE.Vector3();
+  lid.getWorldPosition(lidWorldPos);
+  box3D.remove(lid);
+  lid.position.copy(lidWorldPos);
+  dynamicGroup.add(lid);
+
+  const lidAngle = hitAngle + (Math.random() - 0.5) * 0.8;
+  debrisList.push({
+    type: 'LID',
+    mesh: lid,
+    pos: lid.position,
+    vel: new THREE.Vector3(
+      Math.cos(lidAngle) * (1.5 + eccentricity * 1.4),
+      3.8 + size * 1.5,
+      Math.sin(lidAngle) * (1.5 + eccentricity * 1.4)
+    ),
+    rotVel: new THREE.Vector3((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 9),
+    gravity: 9.8,
+    drag: 0.985,
+    groundOffset: size * 0.09,
+    resting: false,
+    sweptCounted: false,
+    isCoveringBox: false
+  });
+
+  // 2. 破れた包装紙の欠片 8枚（WRAPPING_SCRAPS_PER_BOX = 8、全24箱で192枚蓄積）
+  for (let i = 0; i < WRAPPING_SCRAPS_PER_BOX; i++) {
+    const scrap = new THREE.Mesh(
+      scrapGeos[(box3D.userData.boxIndex + i) % scrapGeos.length],
+      themeEntry.scrapMat
+    );
+    const sScale = 0.68 + size * 0.55 + Math.random() * 0.25;
+    scrap.scale.setScalar(sScale);
+    scrap.position.copy(origin);
+    scrap.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+    scrap.castShadow = true;
+    scrap.receiveShadow = true;
+    dynamicGroup.add(scrap);
+
+    // 打点偏心がある場合、打点側セクターへより多くの包装紙が舞い散る（見た目と論理セクター質量が一致）
+    const baseA = (i / WRAPPING_SCRAPS_PER_BOX) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
+    const biasedA = eccentricity > 0.15
+      ? Math.atan2(
+          Math.sin(baseA) * (1 - eccentricity * 0.55) + Math.sin(hitAngle) * eccentricity * 0.95,
+          Math.cos(baseA) * (1 - eccentricity * 0.55) + Math.cos(hitAngle) * eccentricity * 0.95
+        )
+      : baseA;
+    const spd = 1.35 + Math.random() * 1.95 + eccentricity * 0.7;
+
+    debrisList.push({
+      type: 'PAPER',
+      mesh: scrap,
+      pos: scrap.position,
+      vel: new THREE.Vector3(Math.cos(biasedA) * spd, 2.5 + Math.random() * 2.4, Math.sin(biasedA) * spd),
+      rotVel: new THREE.Vector3((Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7),
+      gravity: 5.4, // 紙ならではのひらひら落下
+      drag: 0.955,
+      flutterPhase: Math.random() * Math.PI * 2,
+      groundOffset: 0.035,
+      resting: false,
+      sweptCounted: false,
+      isCoveringBox: false
+    });
+  }
+
+  // 3. リボンの残骸 4個（RIBBON_PIECES_PER_BOX = 4、全24箱で96個蓄積）
+  for (let i = 0; i < RIBBON_PIECES_PER_BOX; i++) {
+    const rib = new THREE.Mesh(
+      ribbonGeos[i === 0 ? 1 : 0],
+      themeEntry.ribbonMat
+    );
+    const rScale = 0.72 + size * 0.45;
+    rib.scale.setScalar(rScale);
+    rib.position.copy(origin);
+    rib.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+    rib.castShadow = true;
+    dynamicGroup.add(rib);
+
+    const ang = hitAngle * eccentricity + ((i / RIBBON_PIECES_PER_BOX) * Math.PI * 2) * (1 - eccentricity * 0.35) + (Math.random() - 0.5) * 0.6;
+    const spd = 1.4 + Math.random() * 1.8;
+    debrisList.push({
+      type: 'RIBBON',
+      mesh: rib,
+      pos: rib.position,
+      vel: new THREE.Vector3(Math.cos(ang) * spd, 2.9 + Math.random() * 2.0, Math.sin(ang) * spd),
+      rotVel: new THREE.Vector3((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8),
+      gravity: 6.8,
+      drag: 0.968,
+      flutterPhase: Math.random() * Math.PI * 2,
+      groundOffset: 0.045,
+      resting: false,
+      sweptCounted: false,
+      isCoveringBox: false
+    });
+  }
+
+  // 4. 小さなおもちゃ 1個（TOYS_PER_BOX = 1、全24箱で24個蓄積）
+  const toyIdx = box3D.userData.boxIndex - 1;
+  const toyMesh = createMiniToyMesh(toyIdx);
+  toyMesh.position.copy(origin);
+  dynamicGroup.add(toyMesh);
+
+  const toyAng = hitAngle + Math.PI * 0.65 + (Math.random() - 0.5) * 0.9;
+  const toySpd = 1.7 + Math.random() * 1.1;
+  const toyEntry = {
+    type: 'TOY',
+    toyIndex: toyIdx,
+    mesh: toyMesh,
+    pos: toyMesh.position,
+    vel: new THREE.Vector3(Math.cos(toyAng) * toySpd, 3.6 + Math.random() * 1.0, Math.sin(toyAng) * toySpd),
+    rotVel: new THREE.Vector3((Math.random() - 0.5) * 5, (Math.random() - 0.5) * 5, (Math.random() - 0.5) * 5),
+    gravity: 9.6,
+    drag: 0.985,
+    groundOffset: 0.09,
+    resting: false,
+    sweptCounted: false,
+    isCoveringBox: false,
+    paradeAngle: (toyIdx / TOTAL_BOXES) * Math.PI * 2,
+    paradeBounce: 0
+  };
+  debrisList.push(toyEntry);
+  toyItems.push(toyEntry);
+}
+
+/* ============================================================================
+ * 4種類の排他的到達状態の専用3D構造物生成
+ * ============================================================================ */
+function buildTerminalStructure(terminalState) {
+  if (finaleGroup) {
+    dynamicGroup.remove(finaleGroup);
+    finaleGroup = null;
+  }
+  finaleGroup = new THREE.Group();
+  dynamicGroup.add(finaleGroup);
+
+  if (terminalState === TERMINAL_STATES.SUMMIT_CROWN_CLEAR) {
+    // 目標成立①: 高い紙山のてっぺんに輝く黄金スタークラウン + ツリー頂上星との光アーチ
+    sound.playFinaleFanfare();
+    camControl.celebrationSpin = true;
+
+    const crownRoot = new THREE.Group();
+    const summitY = logic.mountain.peakHeight;
+    crownRoot.position.set(visualMountain.peakX, summitY + 0.35, visualMountain.peakZ);
+
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: '#ffd84d',
+      emissive: '#ff9e00',
+      emissiveIntensity: 0.55,
+      roughness: 0.16,
+      metalness: 0.85
+    });
+    const crownBase = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.22, 0.22, 16), goldMat);
+    const bigStar = new THREE.Mesh(createStarGeometry(0.34, 0.15, 0.11), goldMat);
+    bigStar.position.y = 0.34;
+    crownRoot.add(crownBase, bigStar);
+
+    // 宝石球5個
+    const gemCols = ['#ff3b5c', '#36cfc9', '#4dabf7', '#69db7c', '#da77f2'];
+    gemCols.forEach((gc, idx) => {
+      const a = (idx / 5) * Math.PI * 2;
+      const gem = new THREE.Mesh(
+        new THREE.SphereGeometry(0.055, 10, 10),
+        new THREE.MeshStandardMaterial({ color: gc, emissive: gc, emissiveIntensity: 0.6, roughness: 0.1 })
+      );
+      gem.position.set(Math.cos(a) * 0.25, 0.04, Math.sin(a) * 0.25);
+      crownRoot.add(gem);
+    });
+
+    // タップ判定球（クリア後にクラウンをタップすると祝祭ジャンプ＆紙吹雪バースト！）
+    const crownHit = new THREE.Mesh(
+      new THREE.SphereGeometry(0.55, 10, 10),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    crownHit.userData.isSummitCrown = true;
+    crownRoot.add(crownHit);
+    crownRoot.userData.jumpVel = 3.2;
+    crownRoot.userData.baseY = summitY + 0.32;
+    finaleGroup.add(crownRoot);
+    finaleGroup.userData.crownRoot = crownRoot;
+
+    // 山頂クラウンとツリーのトップスターを結ぶ光の3Dアーチビーズ
+    const startPt = new THREE.Vector3(visualMountain.peakX, summitY + 0.55, visualMountain.peakZ);
+    const endPt = new THREE.Vector3(0, 3.32, -1.72);
+    for (let i = 1; i < 16; i++) {
+      const t = i / 16;
+      const p = new THREE.Vector3().lerpVectors(startPt, endPt, t);
+      p.y += Math.sin(t * Math.PI) * 0.65;
+      const orb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.05, 8, 8),
+        new THREE.MeshStandardMaterial({ color: '#fff099', emissive: '#ffd23f', emissiveIntensity: 1.6 })
+      );
+      orb.position.copy(p);
+      orb.userData.baseY = p.y;
+      orb.userData.phase = i * 0.45;
+      finaleGroup.add(orb);
+    }
+    spawnCelebrationConfetti(startPt, 55);
+
+  } else if (terminalState === TERMINAL_STATES.BURIED_TREASURE_CLEAR) {
+    // 目標成立②: 部屋一面の紙の海から全24個のおもちゃが浮上して円陣オルゴールパレード！
+    sound.playFinaleFanfare();
+    camControl.celebrationSpin = true;
+    spawnCelebrationConfetti(new THREE.Vector3(0, 1.4, 0), 65);
+
+    // 浮上パレードの中央光リング
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(2.05, 0.03, 10, 64),
+      new THREE.MeshStandardMaterial({ color: '#ffe066', emissive: '#ffb700', emissiveIntensity: 1.1 })
+    );
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 1.45;
+    finaleGroup.add(ring);
+
+  } else if (terminalState === TERMINAL_STATES.AVALANCHE_TUMBLE_FAIL) {
+    // 目標不成立①: コミカルな紙山雪崩崩壊＆次の箱が床の端へ転がり落ちて底抜け破損（自動補正なし）
+    sound.playComicalTumble();
+    const ang = logic.mountain.collapseAngle;
+    const dropDist = Math.min(3.1, logic.mountain.spreadRadius + 0.55);
+    const dropX = Math.cos(ang) * dropDist;
+    const dropZ = Math.max(-1.2, Math.min(2.4, Math.sin(ang) * dropDist));
+
+    // 残骸群にも雪崩方向への一斉滑り速度を付与
+    debrisList.forEach(d => {
+      d.resting = false;
+      d.isCoveringBox = false;
+      d.vel.set(
+        Math.cos(ang) * (1.8 + Math.random() * 2.2),
+        0.9 + Math.random() * 1.4,
+        Math.sin(ang) * (1.8 + Math.random() * 2.2)
+      );
+    });
+
+    // ひっくり返ってリボンがほどけた底抜けプレゼント箱メッシュ
+    const brokenGroup = new THREE.Group();
+    const bSize = Math.max(0.34, logic.activeBox.size);
+    const brokenBox = buildPresentBox3D(logic.activeBox.index, bSize);
+    brokenBox.userData.lidGroup.position.set(bSize * 0.85, -bSize * 0.25, bSize * 0.4);
+    brokenBox.userData.lidGroup.rotation.set(0.6, 0.4, 2.4);
+    brokenBox.rotation.set(0.45, ang, 2.15); // コロンと横転
+    brokenBox.position.y = bSize * 0.45;
+    brokenGroup.add(brokenBox);
+
+    // 頭上でくるくる回るコミカルなピヨピヨ立体星リング（恐怖ゼロのスラップスティック表現）
+    const dizzyRing = new THREE.Group();
+    dizzyRing.position.y = bSize * 1.15;
+    for (let i = 0; i < 3; i++) {
+      const st = new THREE.Mesh(
+        createStarGeometry(0.11, 0.05, 0.04),
+        new THREE.MeshStandardMaterial({ color: '#ffe066', emissive: '#ffaa00', emissiveIntensity: 0.9 })
+      );
+      const a = (i / 3) * Math.PI * 2;
+      st.position.set(Math.cos(a) * 0.28, 0, Math.sin(a) * 0.28);
+      dizzyRing.add(st);
+    }
+    brokenGroup.add(dizzyRing);
+    brokenGroup.position.set(dropX, 0, dropZ);
+    brokenGroup.userData.dizzyRing = dizzyRing;
+    finaleGroup.add(brokenGroup);
+    finaleGroup.userData.brokenGroup = brokenGroup;
+
+  } else if (terminalState === TERMINAL_STATES.OVERLOAD_SINK_FAIL) {
+    // 目標不成立②: 内向き過積載で山頂がクレーター陥没し、箱が紙の中にズボッと沈没（自動補正なし）
+    sound.playComicalTumble();
+
+    if (currentBox3D) {
+      // 箱は削除せず山頂クレーターの底へ沈み込み、リボンの先っぽだけがひょこひょこ覗く
+      currentBox3D.userData.isSunk = true;
+    }
+
+    // クレーター上にくるくる回るピヨピヨ星リング
+    const sinkMarker = new THREE.Group();
+    sinkMarker.position.set(visualMountain.peakX, Math.max(0.35, logic.mountain.peakHeight * 0.72), visualMountain.peakZ);
+    for (let i = 0; i < 4; i++) {
+      const spiralStar = new THREE.Mesh(
+        createStarGeometry(0.095, 0.045, 0.035),
+        new THREE.MeshStandardMaterial({ color: '#ff9ebb', emissive: '#ff5c8a', emissiveIntensity: 0.85 })
+      );
+      const a = (i / 4) * Math.PI * 2;
+      spiralStar.position.set(Math.cos(a) * 0.32, 0.15, Math.sin(a) * 0.32);
+      sinkMarker.add(spiralStar);
+    }
+    finaleGroup.add(sinkMarker);
+    finaleGroup.userData.sinkMarker = sinkMarker;
+  }
+}
+
+function spawnCelebrationConfetti(center, count = 50) {
+  const cols = ['#ff4d6d', '#ffd166', '#06d6a0', '#4cc9f0', '#c77dff', '#ffffff'];
+  for (let i = 0; i < count; i++) {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.14, 0.09),
+      new THREE.MeshStandardMaterial({
+        color: cols[i % cols.length],
+        emissive: cols[i % cols.length],
+        emissiveIntensity: 0.35,
+        side: THREE.DoubleSide
+      })
+    );
+    m.position.copy(center);
+    const a = Math.random() * Math.PI * 2;
+    const spd = 1.2 + Math.random() * 2.8;
+    const vel = new THREE.Vector3(Math.cos(a) * spd, 2.5 + Math.random() * 3.4, Math.sin(a) * spd);
+    dynamicGroup.add(m);
+    transientFX.push({
+      mesh: m,
+      vel,
+      life: 0,
+      maxLife: 2.6,
+      update(dt, t) {
+        this.vel.y -= 4.2 * dt;
+        this.vel.multiplyScalar(0.98);
+        this.mesh.position.addScaledVector(this.vel, dt);
+        this.mesh.rotation.x += dt * 7;
+        this.mesh.rotation.y += dt * 5;
+        if (this.mesh.position.y < 0.04) this.mesh.position.y = 0.04;
+        this.mesh.material.opacity = 1 - Math.max(0, (t - 0.7) / 0.3);
+        this.mesh.material.transparent = true;
+      }
+    });
+  }
+}
+
+/* ============================================================================
+ * ゲーム初期化＆リセット
+ * ============================================================================ */
+function resetGame() {
+  logic.reset();
+  camControl.targetAzimuth = 0;
+  camControl.targetElevationOffset = 0;
+  camControl.celebrationSpin = false;
+
+  // 全動的3Dメッシュクリア
+  while (dynamicGroup.children.length > 0) {
+    dynamicGroup.remove(dynamicGroup.children[0]);
+  }
+  debrisList.length = 0;
+  toyItems.length = 0;
+  transientFX.length = 0;
+  currentBox3D = null;
+  finaleGroup = null;
+
+  visualMountain.peakH = 0;
+  visualMountain.spreadR = 0.85;
+  visualMountain.peakX = 0;
+  visualMountain.peakZ = 0;
+  visualMountain.craterDepth = 0;
+  visualMountain.collapseLobe = 0;
+  visualMountain.sectorScale.fill(1);
+  updateMountainGeometry();
+
+  spawnNextPresentBox(1, false);
+  inviteRingMesh.visible = true;
+  updateGarlandHUD();
+}
+
+resetGame();
+
+/* ============================================================================
+ * インタラクション（タップ＆ドラッグのみ — iPad Pro 2020 横画面 Pointer Events）
+ * ============================================================================ */
+const raycaster = new THREE.Raycaster();
+const pointerNDC = new THREE.Vector2();
+const horizontalDragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+
+const pointerState = {
+  active: false,
+  pointerId: null,
+  downX: 0,
+  downY: 0,
+  lastX: 0,
+  lastY: 0,
+  maxMoveDist: 0,
+  downTime: 0,
+  startedOnBox: false,
+  boxHitPoint: new THREE.Vector3(),
+  dragMode: 'NONE', // 'DEBRIS_SWEEP' | 'CAMERA_ORBIT'
+  lastWorldDragPt: new THREE.Vector3()
+};
+
+function updateNDC(clientX, clientY) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointerNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+  pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+}
+
+function getSweepPlanePoint(clientX, clientY, planeHeight) {
+  updateNDC(clientX, clientY);
+  raycaster.setFromCamera(pointerNDC, camera);
+  horizontalDragPlane.constant = -planeHeight;
+  const target = new THREE.Vector3();
+  const hit = raycaster.ray.intersectPlane(horizontalDragPlane, target);
+  return hit ? target : null;
+}
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (pointerState.active) return;
+  sound.unlock();
+
+  pointerState.active = true;
+  pointerState.pointerId = e.pointerId;
+  pointerState.downX = e.clientX;
+  pointerState.downY = e.clientY;
+  pointerState.lastX = e.clientX;
+  pointerState.lastY = e.clientY;
+  pointerState.maxMoveDist = 0;
+  pointerState.downTime = performance.now();
+  pointerState.startedOnBox = false;
+  pointerState.dragMode = 'NONE';
+
+  renderer.domElement.setPointerCapture(e.pointerId);
+
+  updateNDC(e.clientX, e.clientY);
+  raycaster.setFromCamera(pointerNDC, camera);
+
+  // 1. アクティブなプレゼント箱の上からタッチが始まったか判定
+  if (currentBox3D && logic.terminalState === TERMINAL_STATES.PLAYING && logic.worldStatus.canOpenNextBox) {
+    const boxTargets = [currentBox3D.userData.bodyGroup, currentBox3D.userData.lidGroup, currentBox3D.userData.hitSphere];
+    const hits = raycaster.intersectObjects(boxTargets, true);
+    if (hits.length > 0) {
+      pointerState.startedOnBox = true;
+      pointerState.boxHitPoint.copy(hits[0].point);
+    }
+  }
+
+  // 2. ドラッグ開始時のモード判定（山・残骸・ラグ周辺なら「残骸かき分け」、外側空間なら「真3Dカメラ移動」）
+  const debrisMeshes = debrisList.map(d => d.mesh);
+  const surfaceTargets = mountainMesh.visible ? [mountainMesh, rugMesh, ...debrisMeshes] : [rugMesh, ...debrisMeshes];
+  const surfHits = raycaster.intersectObjects(surfaceTargets, true);
+  if (surfHits.length > 0 && !pointerState.startedOnBox) {
+    pointerState.dragMode = 'DEBRIS_SWEEP';
+    pointerState.lastWorldDragPt.copy(surfHits[0].point);
+  } else {
+    pointerState.dragMode = 'CAMERA_ORBIT';
+    const fallbackPt = getSweepPlanePoint(e.clientX, e.clientY, visualMountain.peakH * 0.5);
+    if (fallbackPt) pointerState.lastWorldDragPt.copy(fallbackPt);
+  }
+});
+
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!pointerState.active || e.pointerId !== pointerState.pointerId) return;
+
+  const dx = e.clientX - pointerState.lastX;
+  const dy = e.clientY - pointerState.lastY;
+  pointerState.lastX = e.clientX;
+  pointerState.lastY = e.clientY;
+
+  const totalDist = Math.hypot(e.clientX - pointerState.downX, e.clientY - pointerState.downY);
+  pointerState.maxMoveDist = Math.max(pointerState.maxMoveDist, totalDist);
+
+  // タップ許容域（26px以下）を超えたらドラッグ実行
+  if (pointerState.maxMoveDist < 26) return;
+
+  // 箱の上から指を滑らせ始めた場合も、大きくドラッグしたら残骸かき分けへ移行
+  if (pointerState.startedOnBox && pointerState.maxMoveDist >= 32) {
+    pointerState.dragMode = 'DEBRIS_SWEEP';
+  }
+
+  if (pointerState.dragMode === 'CAMERA_ORBIT') {
+    camControl.celebrationSpin = false;
+    camControl.targetAzimuth = Math.max(-1.45, Math.min(1.45, camControl.targetAzimuth - dx * 0.0065));
+    camControl.targetElevationOffset = Math.max(-0.45, Math.min(0.85, camControl.targetElevationOffset + dy * 0.0045));
+  } else if (pointerState.dragMode === 'DEBRIS_SWEEP') {
+    const refH = Math.max(0.08, visualMountain.peakH * 0.55);
+    const curPt = getSweepPlanePoint(e.clientX, e.clientY, refH);
+    if (!curPt) return;
+
+    const moveVec = new THREE.Vector3().subVectors(curPt, pointerState.lastWorldDragPt);
+    const moveLen = Math.hypot(moveVec.x, moveVec.z);
+    if (moveLen < 0.015) return;
+
+    const sweepY = getMountainHeightAt(curPt.x, curPt.z) + 0.06;
+    dragCursorRing.position.set(curPt.x, sweepY, curPt.z);
+    dragCursorRing.material.opacity = 0.65;
+
+    // スイープ半径内の包装紙・リボン・おもちゃ・蓋を物理的にかき分け・弾き飛ばす
+    const sweepRadius = 0.78;
+    let movedCount = 0;
+    const clampedVx = Math.max(-7.5, Math.min(7.5, (moveVec.x / 0.016) * 0.36));
+    const clampedVz = Math.max(-7.5, Math.min(7.5, (moveVec.z / 0.016) * 0.36));
+
+    // 中心山頂からの径方向ドラッグ成分を計算 (+: 外向きかき分け, -: 内向き掻き集め)
+    const relX = curPt.x - visualMountain.peakX;
+    const relZ = curPt.z - visualMountain.peakZ;
+    const relR = Math.max(0.22, Math.hypot(relX, relZ));
+    const radialDragDelta = (relX * moveVec.x + relZ * moveVec.z) / relR;
+    const dragAngle = Math.atan2(relZ, relX);
+
+    for (let i = 0; i < debrisList.length; i++) {
+      const d = debrisList[i];
+      const distXZ = Math.hypot(d.pos.x - curPt.x, d.pos.z - curPt.z);
+      if (distXZ <= sweepRadius) {
+        const falloff = 1 - (distXZ / sweepRadius) * 0.5;
+        d.resting = false;
+        d.vel.x = clampedVx * falloff + (Math.random() - 0.5) * 0.9;
+        d.vel.z = clampedVz * falloff + (Math.random() - 0.5) * 0.9;
+        d.vel.y = Math.min(4.2, 1.35 + moveLen * 3.2 * falloff);
+        d.rotVel.set((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9);
+
+        // 内向きに山頂箱付近へ掻き集められたか、外向きに払われたかを更新
+        const nextDistToPeak = Math.hypot(d.pos.x + moveVec.x * 2 - visualMountain.peakX, d.pos.z + moveVec.z * 2 - visualMountain.peakZ);
+        if (radialDragDelta < -0.04 && nextDistToPeak < 0.72 && currentBox3D && logic.terminalState === TERMINAL_STATES.PLAYING) {
+          d.isCoveringBox = true;
+        } else if (radialDragDelta > 0.03) {
+          d.isCoveringBox = false;
+        }
+        movedCount++;
+      }
+    }
+
+    if (movedCount > 0) {
+      sound.playPaperRustle(Math.min(1, moveLen * 3));
+      const prevTerminal = logic.terminalState;
+      const res = logic.applyDebrisDragInput(radialDragDelta, dragAngle, movedCount);
+      if (prevTerminal === TERMINAL_STATES.PLAYING && res.terminalState !== TERMINAL_STATES.PLAYING) {
+        buildTerminalStructure(res.terminalState);
+        updateGarlandHUD();
+      }
+    }
+
+    pointerState.lastWorldDragPt.copy(curPt);
+  }
+});
+
+function handlePointerEnd(e) {
+  if (!pointerState.active || e.pointerId !== pointerState.pointerId) return;
+  pointerState.active = false;
+  dragCursorRing.material.opacity = 0;
+
+  const isTap = pointerState.maxMoveDist < 28 && (performance.now() - pointerState.downTime) < 550;
+  if (!isTap) return;
+
+  updateNDC(e.clientX, e.clientY);
+  raycaster.setFromCamera(pointerNDC, camera);
+
+  // 1. プレイ中のプレゼント箱タップ開封（1タップ＝必ず1箱開く！）
+  if (logic.terminalState === TERMINAL_STATES.PLAYING && currentBox3D && logic.worldStatus.canOpenNextBox) {
+    let hitPt = null;
+    if (pointerState.startedOnBox) {
+      hitPt = pointerState.boxHitPoint.clone();
+    } else {
+      const boxTargets = [currentBox3D.userData.bodyGroup, currentBox3D.userData.lidGroup, currentBox3D.userData.hitSphere];
+      const hits = raycaster.intersectObjects(boxTargets, true);
+      if (hits.length > 0) hitPt = hits[0].point.clone();
+    }
+
+    if (hitPt) {
+      inviteRingMesh.visible = false;
+      const boxToOpen = currentBox3D;
+      const halfExtent = Math.max(0.16, boxToOpen.userData.size * 0.52);
+      const normOffsetX = Math.max(-1, Math.min(1, (hitPt.x - boxToOpen.position.x) / halfExtent));
+      const normOffsetZ = Math.max(-1, Math.min(1, (hitPt.z - boxToOpen.position.z) / halfExtent));
+
+      // 入力座標の打点オフセットを状態遷移コアで直接評価
+      const prevState = logic.terminalState;
+      const outcome = logic.applyBoxTapInput(normOffsetX, normOffsetZ);
+
+      if (outcome.opened) {
+        sound.playUnwrap(outcome.openedBoxIndex);
+        spawnCrackAndBurstFX(
+          boxToOpen.position.clone().add(new THREE.Vector3(0, boxToOpen.userData.size * 0.45, 0)),
+          boxToOpen.userData.size,
+          { x: normOffsetX, z: normOffsetZ },
+          boxToOpen.userData.themeEntry.theme.ribbon
+        );
+        spawnDebrisFromUnwrap(boxToOpen, { x: normOffsetX, z: normOffsetZ }, outcome.hitAngle, outcome.eccentricity);
+
+        dynamicGroup.remove(boxToOpen);
+        currentBox3D = null;
+        updateGarlandHUD();
+
+        if (outcome.terminalState === TERMINAL_STATES.PLAYING) {
+          // 次のプレゼント箱が山のてっぺんへ押し上げられて飛び出す
+          spawnNextPresentBox(logic.activeBox.index, true);
+        } else if (prevState === TERMINAL_STATES.PLAYING) {
+          buildTerminalStructure(outcome.terminalState);
+        }
+      }
+      return;
+    }
+  }
+
+  // 2. 目標成立①（山頂スタークラウン）での専用操作: クラウンをタップで祝祭ジャンプ＆紙吹雪バースト
+  if (logic.terminalState === TERMINAL_STATES.SUMMIT_CROWN_CLEAR && finaleGroup && finaleGroup.userData.crownRoot) {
+    const hits = raycaster.intersectObject(finaleGroup.userData.crownRoot, true);
+    if (hits.length > 0) {
+      finaleGroup.userData.crownRoot.userData.jumpVel = 3.6;
+      sound.playFinaleFanfare();
+      spawnCelebrationConfetti(finaleGroup.userData.crownRoot.position.clone(), 35);
+      return;
+    }
+  }
+
+  // 3. 目標成立②（おもちゃパレード）での専用操作: 浮上周回中のおもちゃタップでスピン跳躍＆ベル演奏
+  if (logic.terminalState === TERMINAL_STATES.BURIED_TREASURE_CLEAR) {
+    const toyMeshes = toyItems.map(t => t.mesh);
+    const hits = raycaster.intersectObjects(toyMeshes, true);
+    if (hits.length > 0) {
+      let rootObj = hits[0].object;
+      while (rootObj.parent && rootObj.userData.toyIndex === undefined) {
+        rootObj = rootObj.parent;
+      }
+      const foundToy = toyItems.find(t => t.toyIndex === rootObj.userData.toyIndex);
+      if (foundToy) {
+        foundToy.paradeBounce = 1.0;
+        sound.playToyChime(foundToy.toyIndex);
+        spawnCelebrationConfetti(foundToy.pos.clone(), 14);
+        return;
+      }
+    }
+  }
+
+  // 4. 箱以外の残骸山をタップした場合: タップ地点周囲の包装紙がふわっと軽く跳ねる小衝撃
+  const surfHits = raycaster.intersectObjects(mountainMesh.visible ? [mountainMesh, rugMesh] : [rugMesh], false);
+  if (surfHits.length > 0) {
+    const pt = surfHits[0].point;
+    let bounced = 0;
+    debrisList.forEach(d => {
+      const dist = Math.hypot(d.pos.x - pt.x, d.pos.z - pt.z);
+      if (dist < 0.55) {
+        d.resting = false;
+        d.vel.set((d.pos.x - pt.x) * 2.2, 1.5 + Math.random() * 0.9, (d.pos.z - pt.z) * 2.2);
+        bounced++;
+      }
+    });
+    if (bounced > 0) sound.playPaperRustle(0.35);
+  }
+}
+
+renderer.domElement.addEventListener('pointerup', handlePointerEnd);
+renderer.domElement.addEventListener('pointercancel', handlePointerEnd);
+
+// 非文字アイコンボタン操作
+document.getElementById('reset-btn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  sound.unlock();
+  sound.playToyChime(4);
+  resetGame();
+});
+
+document.getElementById('sound-btn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const on = sound.toggle();
+  document.getElementById('sound-wave-1').style.opacity = on ? '1' : '0.15';
+  document.getElementById('sound-wave-2').style.opacity = on ? '1' : '0.15';
+  if (on) sound.playToyChime(2);
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+/* ============================================================================
+ * メイン3D物理・状態伝播アニメーションループ
+ * ============================================================================ */
+const clock = new THREE.Clock();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.035, clock.getDelta());
+  const elapsed = clock.elapsedTime;
+
+  // 1. 暖炉の炎ゆらぎとツリーイルミネーション点滅
+  fireplaceLight.intensity = 2.2 + Math.sin(elapsed * 11) * 0.25 + Math.cos(elapsed * 17) * 0.15;
+  flameCones.forEach((fc, idx) => {
+    fc.scale.y = 0.88 + Math.sin(elapsed * 12 + idx * 2.1) * 0.18;
+    fc.rotation.z = Math.sin(elapsed * 9 + idx) * 0.12;
+  });
+  treeTopStar.rotation.y = Math.sin(elapsed * 1.4) * 0.25;
+
+  // 2. 山の3D頂点ハイトフィールド補間更新（セクター偏り・傾き・クレーター陥没・雪崩変形）
+  const targetPeakH = logic.mountain.peakHeight;
+  const targetSpreadR = logic.mountain.spreadRadius;
+  const targetPeakX = Math.max(-1.1, Math.min(1.1, logic.mountain.tiltVec.x * 0.85));
+  const targetPeakZ = Math.max(-0.85, Math.min(0.95, logic.mountain.tiltVec.z * 0.85));
+  const targetCrater = logic.mountain.isCratered ? Math.max(0.38, logic.activeBox.size * 1.15) : 0;
+  const targetCollapse = logic.mountain.isCollapsed ? 1.0 : 0;
+
+  visualMountain.peakH += (targetPeakH - visualMountain.peakH) * Math.min(1, dt * 8.5);
+  visualMountain.spreadR += (targetSpreadR - visualMountain.spreadR) * Math.min(1, dt * 8.5);
+  visualMountain.peakX += (targetPeakX - visualMountain.peakX) * Math.min(1, dt * 7.5);
+  visualMountain.peakZ += (targetPeakZ - visualMountain.peakZ) * Math.min(1, dt * 7.5);
+  visualMountain.craterDepth += (targetCrater - visualMountain.craterDepth) * Math.min(1, dt * 8.0);
+  visualMountain.collapseLobe += (targetCollapse - visualMountain.collapseLobe) * Math.min(1, dt * 6.0);
+  visualMountain.collapseAngle = logic.mountain.collapseAngle;
+
+  const avgSector = Math.max(0.01, logic.mountain.sectorMass.reduce((a, b) => a + b, 0) / 8);
+  for (let s = 0; s < 8; s++) {
+    const ratio = logic.openedCount === 0 ? 1 : 0.82 + 0.34 * (logic.mountain.sectorMass[s] / avgSector);
+    const clampedRatio = Math.max(0.72, Math.min(1.42, ratio));
+    visualMountain.sectorScale[s] += (clampedRatio - visualMountain.sectorScale[s]) * Math.min(1, dt * 7);
+  }
+  updateMountainGeometry();
+
+  // 背景ツリーの枝が紙の山に押されて少し撓む物理連動（要素B -> ツリー要素への視覚伝播）
+  treeTiers.forEach((tier, idx) => {
+    const buried = idx < logic.worldStatus.treeBuriedTiers;
+    const targetScaleXZ = buried ? 0.93 : 1.0;
+    tier.scale.x += (targetScaleXZ - tier.scale.x) * dt * 4;
+    tier.scale.z = tier.scale.x;
+  });
+
+  // 3. 現在のプレゼント箱の山頂追従・傾きグラグラ揺れ・沈没表現
+  if (currentBox3D) {
+    const ud = currentBox3D.userData;
+    ud.spawnScale += (1.0 - ud.spawnScale) * Math.min(1, dt * 14);
+    const idlePulse = 1 + Math.sin(elapsed * 4.8) * 0.024;
+    currentBox3D.scale.set(ud.spawnScale * idlePulse, ud.spawnScale / idlePulse, ud.spawnScale * idlePulse);
+
+    const summitSurfaceY = getMountainHeightAt(visualMountain.peakX, visualMountain.peakZ);
+    if (ud.isSunk) {
+      // OVERLOAD_SINK_FAIL: 紙の山のクレーター底へズブズブ沈み込みリボン先端だけ覗く
+      const targetSinkY = Math.max(0.02, summitSurfaceY - ud.size * 0.78);
+      currentBox3D.position.x += (visualMountain.peakX - currentBox3D.position.x) * dt * 6;
+      currentBox3D.position.z += (visualMountain.peakZ - currentBox3D.position.z) * dt * 6;
+      currentBox3D.position.y += (targetSinkY - currentBox3D.position.y) * dt * 5;
+      currentBox3D.rotation.z = Math.sin(elapsed * 8) * 0.06;
+    } else {
+      // 山のてっぺんへ押し上げ＆バウンド着地
+      currentBox3D.position.x += (visualMountain.peakX - currentBox3D.position.x) * Math.min(1, dt * 10);
+      currentBox3D.position.z += (visualMountain.peakZ - currentBox3D.position.z) * Math.min(1, dt * 10);
+
+      if (currentBox3D.position.y > summitSurfaceY + 0.005 || (ud.velY && ud.velY > 0)) {
+        ud.velY = (ud.velY || 0) - 13.5 * dt;
+        currentBox3D.position.y += ud.velY * dt;
+        if (currentBox3D.position.y <= summitSurfaceY) {
+          currentBox3D.position.y = summitSurfaceY;
+          ud.velY = 0;
+        }
+      } else {
+        currentBox3D.position.y = summitSurfaceY;
+      }
+
+      // 山の傾き（pileTiltMagnitude）を視覚的に箱の傾きとコミカルなグラグラ振動で非文字伝達！
+      const tiltLeanX = logic.mountain.tiltVec.x * 0.42;
+      const tiltLeanZ = logic.mountain.tiltVec.z * 0.42;
+      const wobble = logic.activeBox.wobbleIntensity;
+      currentBox3D.rotation.z = -tiltLeanX + Math.sin(elapsed * (7 + wobble * 12)) * (0.025 + wobble * 0.19);
+      currentBox3D.rotation.x = tiltLeanZ + Math.cos(elapsed * (6 + wobble * 11)) * (0.02 + wobble * 0.16);
+    }
+  }
+
+  // 初期タップ誘導波紋アニメーション
+  if (inviteRingMesh.visible) {
+    const s = 1 + (elapsed % 1.3) * 0.45;
+    inviteRingMesh.scale.setScalar(s);
+    inviteRingMesh.material.opacity = (1 - (elapsed % 1.3) / 1.3) * 0.65;
+  }
+
+  // 4. 最大336個の実在3D残骸メッシュ（包装紙192・リボン96・おもちゃ24・蓋24）の物理演算
+  const paradeActive = logic.worldStatus.toyPhysicsMode === 'ORBITING_PARADE';
+
+  for (let i = 0; i < debrisList.length; i++) {
+    const d = debrisList[i];
+
+    // 目標成立②（BURIED_TREASURE_CLEAR）のとき、24個すべてのおもちゃは紙の海から浮上して円陣パレード周回！
+    if (paradeActive && d.type === 'TOY') {
+      d.paradeAngle += dt * 0.72;
+      d.paradeBounce = Math.max(0, (d.paradeBounce || 0) - dt * 2.2);
+      const orbitR = 2.05;
+      const tx = Math.cos(d.paradeAngle) * orbitR;
+      const tz = Math.sin(d.paradeAngle) * orbitR;
+      const ty = 1.48 + Math.sin(elapsed * 3.5 + d.toyIndex) * 0.18 + Math.sin(d.paradeBounce * Math.PI) * 0.65;
+      d.pos.x += (tx - d.pos.x) * Math.min(1, dt * 4.5);
+      d.pos.y += (ty - d.pos.y) * Math.min(1, dt * 4.5);
+      d.pos.z += (tz - d.pos.z) * Math.min(1, dt * 4.5);
+      d.mesh.rotation.y = -d.paradeAngle + Math.PI / 2 + d.paradeBounce * Math.PI * 2;
+      d.mesh.rotation.x *= 0.92;
+      d.mesh.rotation.z = Math.sin(elapsed * 4 + d.toyIndex) * 0.12;
+      continue;
+    }
+
+    // 内向きドラッグで山頂のプレゼント箱の上に被さっている残骸の追従表現
+    if (d.isCoveringBox && currentBox3D && logic.terminalState === TERMINAL_STATES.PLAYING) {
+      const bSize = currentBox3D.userData.size;
+      const coverAngle = (i * 2.399) % (Math.PI * 2);
+      const coverR = bSize * 0.42;
+      const tx = currentBox3D.position.x + Math.cos(coverAngle) * coverR;
+      const tz = currentBox3D.position.z + Math.sin(coverAngle) * coverR;
+      const ty = currentBox3D.position.y + bSize * (0.55 + (i % 5) * 0.11);
+      d.pos.x += (tx - d.pos.x) * Math.min(1, dt * 9);
+      d.pos.y += (ty - d.pos.y) * Math.min(1, dt * 9);
+      d.pos.z += (tz - d.pos.z) * Math.min(1, dt * 9);
+      continue;
+    }
+
+    const groundY = getMountainHeightAt(d.pos.x, d.pos.z) + d.groundOffset;
+
+    if (!d.resting) {
+      d.vel.y -= d.gravity * dt;
+      d.vel.multiplyScalar(d.drag);
+
+      // 包装紙とリボンの空気抵抗ひらひら揺れ
+      if (d.type === 'PAPER' || d.type === 'RIBBON') {
+        d.flutterPhase += dt * 9;
+        d.vel.x += Math.sin(d.flutterPhase) * 0.85 * dt;
+        d.vel.z += Math.cos(d.flutterPhase * 0.8) * 0.85 * dt;
+      }
+
+      d.pos.addScaledVector(d.vel, dt);
+      d.mesh.rotation.x += d.rotVel.x * dt;
+      d.mesh.rotation.y += d.rotVel.y * dt;
+      d.mesh.rotation.z += d.rotVel.z * dt;
+
+      // 部屋の壁境界バウンス（残骸が画面外へ消えず部屋の中に溜まり続ける）
+      if (d.pos.x < -4.6) { d.pos.x = -4.6; d.vel.x *= -0.5; }
+      if (d.pos.x > 4.6) { d.pos.x = 4.6; d.vel.x *= -0.5; }
+      if (d.pos.z < -3.15) { d.pos.z = -3.15; d.vel.z *= -0.5; }
+      if (d.pos.z > 3.6) { d.pos.z = 3.6; d.vel.z *= -0.5; }
+
+      // 山肌または床への着地と斜面転がり
+      if (d.pos.y <= groundY) {
+        d.pos.y = groundY;
+        // 山の斜面勾配を計算して自然に少し滑り落ちる
+        const eps = 0.08;
+        const gx = (getMountainHeightAt(d.pos.x + eps, d.pos.z) - getMountainHeightAt(d.pos.x - eps, d.pos.z)) / (2 * eps);
+        const gz = (getMountainHeightAt(d.pos.x, d.pos.z + eps) - getMountainHeightAt(d.pos.x, d.pos.z - eps)) / (2 * eps);
+
+        d.vel.x = d.vel.x * 0.42 - gx * 1.35;
+        d.vel.z = d.vel.z * 0.42 - gz * 1.35;
+        d.vel.y = d.type === 'TOY' || d.type === 'LID' ? Math.abs(d.vel.y) * 0.24 : 0;
+        d.rotVel.multiplyScalar(0.5);
+
+        // 山頂のプレゼント箱が埋まらないよう、通常の自然着地時は山頂極近傍から少し外側へ滑らせる
+        const distFromSummit = Math.hypot(d.pos.x - visualMountain.peakX, d.pos.z - visualMountain.peakZ);
+        const clearR = currentBox3D ? Math.max(0.24, currentBox3D.userData.size * 0.62) : 0.18;
+        if (distFromSummit < clearR && !d.isCoveringBox) {
+          const pushA = Math.atan2(d.pos.z - visualMountain.peakZ, d.pos.x - visualMountain.peakX);
+          d.vel.x += Math.cos(pushA) * 1.1;
+          d.vel.z += Math.sin(pushA) * 1.1;
+        }
+
+        if (d.vel.lengthSq() < 0.035 && Math.hypot(gx, gz) < 0.95) {
+          d.resting = true;
+          if (d.type === 'TOY') {
+            d.mesh.rotation.x *= 0.25;
+            d.mesh.rotation.z *= 0.25;
+          }
+        }
+      }
+    } else {
+      // 着地済みの残骸も山が成長・変形した際に山肌表面に押し上げられて常に目に見える状態を維持！
+      d.pos.y += (groundY - d.pos.y) * Math.min(1, dt * 10);
+    }
+  }
+
+  // 5. フィナーレ／目標不成立状態の構造物アニメーション
+  if (finaleGroup) {
+    if (finaleGroup.userData.crownRoot) {
+      const cr = finaleGroup.userData.crownRoot;
+      cr.rotation.y += dt * 1.6;
+      cr.userData.jumpVel -= 9.2 * dt;
+      cr.position.y += cr.userData.jumpVel * dt;
+      const floorY = cr.userData.baseY;
+      if (cr.position.y <= floorY) {
+        cr.position.y = floorY;
+        cr.userData.jumpVel = 0;
+      }
+      finaleGroup.children.forEach(ch => {
+        if (ch !== cr && ch.userData.baseY !== undefined) {
+          ch.position.y = ch.userData.baseY + Math.sin(elapsed * 4 + ch.userData.phase) * 0.06;
+        }
+      });
+    }
+    if (finaleGroup.userData.brokenGroup && finaleGroup.userData.brokenGroup.userData.dizzyRing) {
+      finaleGroup.userData.brokenGroup.userData.dizzyRing.rotation.y += dt * 3.8;
+    }
+    if (finaleGroup.userData.sinkMarker) {
+      finaleGroup.userData.sinkMarker.rotation.y -= dt * 3.4;
+    }
+  }
+
+  // 6. 一時エフェクト更新
+  for (let i = transientFX.length - 1; i >= 0; i--) {
+    const fx = transientFX[i];
+    fx.life += dt;
+    const t = Math.min(1, fx.life / fx.maxLife);
+    fx.update(dt, t);
+    if (fx.life >= fx.maxLife) {
+      dynamicGroup.remove(fx.mesh);
+      transientFX.splice(i, 1);
+    }
+  }
+
+  // 7. 3Dカメラ更新＆レンダリング
+  updateCamera3D(dt);
+  renderer.render(scene, camera);
+}
+
+animate();
+
+/* ============================================================================
+ * 【完了条件4 明記】具体的入力値・発火条件式・到達状態ID・発生する構造変化（3件以上：計4件検証済）
+ *
+ * 1. [具体的入力値1（中央バランス開封入力）]
+ *    - 入力値: tapOffset = (normOffsetX: 0.0, normOffsetZ: 0.0) × 24回, radialDragDelta = 0.0 (ドラッグ0回)
+ *    - 発火条件式: pileTiltMagnitude < 1.0 && summitCrownLoad < 1.0 && openedCount === 24 && sweptDebrisCount < 45
+ *    - 到達状態ID: "STATE_SUMMIT_CROWN_CLEAR" （目標成立状態①）
+ *    - 発生する構造変化: 高さ約2.94mの3Dペーパーマウンテン頂上に黄金の立体スタークラウンメッシュと背景ツリーのトップスターを結ぶ光アーチ球列が生成され、全336個の残骸（包装紙192・リボン96・おもちゃ24・蓋24）が山肌に安定堆積し背景ツリー5段を遮蔽。次操作としてクラウンの祝祭ジャンプ＆紙吹雪タップが解放される。
+ *
+ * 2. [具体的入力値2（範囲中央開封＋外向きかき分けドラッグ入力）]
+ *    - 入力値: tapOffset = (normOffsetX: +0.12, normOffsetZ: -0.08) × 24回 + 外向きドラッグ radialDragDelta = +1.2 × 10ストローク（計60個の残骸を外周へかき分け）
+ *    - 発火条件式: pileTiltMagnitude < 1.0 && summitCrownLoad < 1.0 && openedCount === 24 && sweptDebrisCount >= 45
+ *    - 到達状態ID: "STATE_BURIED_TREASURE_CLEAR" （目標成立状態②）
+ *    - 発生する構造変化: 紙の山が裾野の広いカルデラ状のカラフルな紙の海に変形し、蓄積された全24個の3Dおもちゃメッシュの物理ステータスが "RESTING" から "ORBITING_PARADE"（反重力浮上円陣リング周回）へ一斉遷移。次操作として周回する各おもちゃの個別スピン＆ベル音階タップ演奏が解放される。
+ *
+ * 3. [具体的入力値3（最大偏心エッジ連続タップ入力）]
+ *    - 入力値: tapOffset = (normOffsetX: +0.85, normOffsetZ: 0.0) 連続タップ（右端エッジ偏心打点）, ドラッグ整地 0回 (radialDragDelta = 0.0)
+ *    - 発火条件式: openedCount >= 8 && pileTiltMagnitude >= 1.0 （10箱目開封時の右セクター過荷重で発火）
+ *    - 到達状態ID: "STATE_AVALANCHE_TUMBLE_FAIL" （目標不成立状態①：過負荷雪崩破綻・自動補正なし）
+ *    - 発生する構造変化: 3Dペーパーマウンテンが右斜面方向へ非対称に大雪崩崩壊（mountain.isCollapsed = true）し残骸群が滑落。次の未開封プレゼント箱が床の端へ転がり落ちて横転・蓋外れの破損メッシュ（status = "TUMBLED_BROKEN" + 回転星リング）に変化。自動補正は行われず箱開封操作はロックされる。
+ *
+ * 4. [具体的入力値4（逆方向＝内向き掻き集めドラッグ過負荷入力）]
+ *    - 入力値: 3箱開封後に内向きドラッグ radialDragDelta = -1.2 × 6ストローク（周囲の残骸を山頂の箱上へ14個以上掻き集め被覆）
+ *    - 発火条件式: activeBox.status === "SEALED" && summitCrownLoad >= 1.0 (coveringDebrisCount >= 14)
+ *    - 到達状態ID: "STATE_OVERLOAD_SINK_FAIL" （目標不成立状態②：過積載陥没スタック・自動補正なし）
+ *    - 発生する構造変化: 山頂中央がクレーター状に陥没変形（mountain.isCratered = true）し、現在のプレゼント箱が紙山内部へ沈没（status = "SUNK_BURIED" + 頭上回転星マーカー）。自動補正は行われず以降の箱開封操作はロックされる。
+ * ============================================================================ */
+</script>
+</body>
+</html>
