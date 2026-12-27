@@ -1,0 +1,2533 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Greenhouse</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 35%, #d9e6dc 0%, #9fb3a6 55%, #5f7066 100%);
+    touch-action: none;
+  }
+  #stage {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+    cursor: grab;
+  }
+  #stage:active {
+    cursor: grabbing;
+  }
+  /* 文字や数字を一切使わない初期ロード用の純粋図形パルス */
+  #loader {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle, #dfeae1 0%, #9eb1a4 100%);
+    z-index: 10;
+    transition: opacity 0.6s ease;
+    pointer-events: none;
+  }
+  #loader.hidden {
+    opacity: 0;
+  }
+  .breath-ring {
+    width: 54px;
+    height: 54px;
+    border-radius: 50%;
+    border: 2.5px solid rgba(255, 255, 255, 0.75);
+    box-shadow: 0 0 24px rgba(255, 245, 220, 0.6);
+    animation: pulseRing 1.6s ease-in-out infinite;
+  }
+  @keyframes pulseRing {
+    0%, 100% { transform: scale(0.78); opacity: 0.45; }
+    50% { transform: scale(1.12); opacity: 0.95; }
+  }
+</style>
+</head>
+<body>
+<div id="loader"><div class="breath-ring"></div></div>
+<canvas id="stage"></canvas>
+
+<script type="module">
+/* ============================================================================
+   とじている あいだだけ そだつ おんしつ (3D Interactive Greenhouse)
+   - 文字・数字・記号・ゲージ表示ゼロ（絵と動きと3D空間変化のみで伝達）
+   - 操作：タップとドラッグのみ（ふた開閉ドラッグ／3D視点回転ドラッグ／タップ）
+   - Three.js 真の3D（透視投影カメラ・PBR・PMREM環境光・影・ACESトーンマッピング）
+   ============================================================================ */
+
+const CONFIG = Object.freeze({
+  // ふた角度（ラジアン）：0.0 = 完全密閉, 1.22 = 最大開放
+  LID_MIN_DEFAULT: 0.0,
+  LID_MAX_ANGLE: 1.22,
+  LID_START_ANGLE: 0.90,
+  LID_SEAL_MAX: 0.05,         // [0.00, 0.05] : 完全密閉領域 (LID_SEALED)
+  LID_WIDE_OPEN_MIN: 0.45,    // (0.05, 0.45) : 半開き隙間風領域 (LID_AJAR_DRAFT) / [0.45, 1.22] : 開放領域 (LID_WIDE_OPEN)
+  LID_BLOOM_UNLOCK_MIN: 0.85, // 満開クライマックス開放判定閾値
+  LID_WEDGE_JAM_ANGLE: 0.09,  // 過干渉破綻時に木枠の葉塊が挟まり密閉不能になる最小角度
+
+  // 成長段階（全7段階：Stage 0 〜 Stage 6）
+  MAX_GROWTH_STAGE: 6,
+  INITIAL_GROWTH_STAGE: 1,
+  STAGE_HEIGHTS: [0.05, 0.19, 0.36, 0.54, 0.71, 0.88, 1.06],
+  STAGE_ACTIVE_COUNTS: [0, 6, 12, 18, 18, 26, 36],
+
+  // 時間・蓄積・警戒パラメータ（数値指定）
+  BASE_CALM_DELAY_SEC: 1.8,        // 密閉後に霧が満ちて安心するまでの基本秒数
+  WARINESS_DELAY_PER_TRACE: 0.75,  // のぞき・世話痕跡1個ごとに加算される警戒待機秒数
+  GROWTH_STEP_VIRGIN_SEC: 3.1,     // 未到達段階へ1段育つのに必要な密閉秒数
+  GROWTH_STEP_REGROW_SEC: 2.1,     // 一度根づいた土台（rootFoundation）まで戻る再成長秒数
+
+  // 干渉痕跡（のぞいた＋開放中に世話をした回数）の分岐閾値
+  RADIANT_MAX_INTERFERENCE: 2,     // 0〜2回：堂々とした大輪の花畑 (STATE_RADIANT_MEADOW)
+  HUDDLED_MIN_INTERFERENCE: 3,     // 3〜7回：身を寄せ合う控えめな花畑 (STATE_HUDDLED_GARDEN)
+  HUDDLED_MAX_INTERFERENCE: 7,
+  OVERLOAD_INTERFERENCE_LIMIT: 8,  // 8回以上（満開前）：過干渉による休眠硬化破綻 (STATE_OVERLOAD_DORMANCY)
+
+  // 3D物量指定
+  TOTAL_PLANT_SLOTS: 36,           // 最大36本の立体植物株（中央ヒーロー株12本＋周囲株24本）
+  HERO_PLANT_COUNT: 12,
+  HUDDLED_PLANT_COUNT: 30,
+  DORMANT_SHELL_COUNT: 12,         // 休眠破綻時に出現する白い休眠殻12個
+  MIST_PUFF_COUNT: 28,             // 温室内部の立体霧塊メッシュ28個
+  GLASS_DROPLET_COUNT: 48,         // ガラス内側の立体結露水滴メッシュ48個
+  MAX_SILL_TRACES: 8,              // 手前木枠に溜まる「しぼんだ小葉＋露の玉」最大8組
+  AMBIENT_MOTE_COUNT: 56           // 外気の陽光に舞う微粒子メッシュ56個
+});
+
+const TERMINAL_STATES = Object.freeze({
+  NONE: 'NONE',
+  RADIANT_MEADOW: 'STATE_RADIANT_MEADOW',
+  HUDDLED_GARDEN: 'STATE_HUDDLED_GARDEN',
+  OVERLOAD_DORMANCY: 'STATE_OVERLOAD_DORMANCY'
+});
+
+/* ----------------------------------------------------------------------------
+   決定論的状態遷移エンジン（純粋ロジック層：3D描画と双方向結合＆単体検証可能）
+   ---------------------------------------------------------------------------- */
+function classifyLidZone(lidAngle) {
+  if (lidAngle <= CONFIG.LID_SEAL_MAX) return 'LID_SEALED';
+  if (lidAngle < CONFIG.LID_WIDE_OPEN_MIN) return 'LID_AJAR_DRAFT';
+  return 'LID_WIDE_OPEN';
+}
+
+function mapDragToLidAngle(baseAngle, dragNormY, minAllowedAngle = 0) {
+  // dragNormY: +1.0 = 下方向いっぱいドラッグ（閉める）, -1.0 = 上方向いっぱいドラッグ（開ける）
+  const raw = baseAngle - dragNormY * CONFIG.LID_MAX_ANGLE;
+  return Math.max(minAllowedAngle, Math.min(CONFIG.LID_MAX_ANGLE, raw));
+}
+
+function createCoreState() {
+  return {
+    // 要素A: ふた機構 (LidAssembly)
+    lidAngle: CONFIG.LID_START_ANGLE,
+    lidTargetAngle: CONFIG.LID_START_ANGLE,
+    lidMinAngle: CONFIG.LID_MIN_DEFAULT,
+    lidZone: classifyLidZone(CONFIG.LID_START_ANGLE),
+    wasSealedSinceLastPeek: false,
+    peekShockFiredThisOpen: true, // 初期開放状態ではショック発火済み扱い
+    stayRodLatched: false,
+
+    // 要素B: 霧と結露機構 (MistSystem)
+    mistDensity: 0.0,
+    mistCalmTimer: 0.0,
+    growthPulseTimer: 0.0,
+    growthPulseReadyCount: 0,
+    mistBloomTint: 0.0,
+    dropletSlideEvents: 0,
+    canGenerateMist: true,
+
+    // 要素C: 植物群落と根株の土台 (PlantColony)
+    growthStage: CONFIG.INITIAL_GROWTH_STAGE,
+    rootFoundationStage: CONFIG.INITIAL_GROWTH_STAGE,
+    canGrow: true,
+    plantsShy: true,
+    postureState: 'IDLE_OPEN', // 'CALM_GROWING' | 'DRAFT_SHIVER' | 'RECOILING' | 'BLOOM_PROUD' | 'BLOOM_HUDDLED' | 'DORMANT_LOCKED'
+    recoilTimer: 0.0,
+    lastRecoilOrigin: { x: 0, z: 0 },
+    pendingTraceDrops: 0,
+
+    // 要素D: 木枠の痕跡蓄積と満開合図機構 (SillTracePile & RimPetalSignal)
+    interferenceCount: 0,       // のぞき＋開放世話の合計蓄積（木枠の落ち葉・露の数 0..8）
+    prematurePeekCount: 0,
+    openCareTapCount: 0,
+    requiredCalmSeconds: CONFIG.BASE_CALM_DELAY_SEC,
+    bloomShynessRatio: 0.0,
+    sillWedgeJammed: false,
+    rimPetalSignalActive: false,
+
+    // 排他的到達状態ID
+    terminalStateId: TERMINAL_STATES.NONE,
+    bloomArchetype: 'NONE',
+    nextTapActionMode: 'CARE_OR_TEASE' // 'CARE_OR_TEASE' | 'JOYFUL_PETAL_BURST' | 'HUDDLED_CLUSTER_NOD' | 'DORMANT_SHELL_TREMOR'
+  };
+}
+
+/**
+ * 2段階以上の要素間状態伝播ルールを実行するコア更新関数
+ * - 系統1: LidAssembly(SEALED) -> MistSystem(density/pulse) -> PlantColony(stage/rootFoundation) -> RimPetalSignal(escapingPetals)
+ * - 系統2: LidAssembly(WIDE_OPEN露出) / CareTap(座標入力) -> PlantColony(RECOILING/段階後退) -> SillTracePile(痕跡蓄積/警戒遅延) -> OverloadDormancy(休眠殻＋木枠挟まりロック)
+ */
+function stepCoreSimulation(state, dt, events = []) {
+  const notifications = [];
+
+  // 1. ユーザー入力イベントの評価（座標・方向・開度パラメータを条件分岐で直接評価）
+  for (const ev of events) {
+    if (ev.type === 'LID_DRAG') {
+      const nextAngle = mapDragToLidAngle(ev.startAngle, ev.dragNormY, state.lidMinAngle);
+      state.lidAngle = nextAngle;
+      state.lidTargetAngle = nextAngle;
+    } else if (ev.type === 'LID_SET_ANGLE') {
+      const clamped = Math.max(state.lidMinAngle, Math.min(CONFIG.LID_MAX_ANGLE, ev.angle));
+      state.lidAngle = clamped;
+      state.lidTargetAngle = clamped;
+    } else if (ev.type === 'WORLD_TAP') {
+      const radialDist = Math.hypot(ev.x || 0, ev.z || 0);
+      if (state.terminalStateId === TERMINAL_STATES.RADIANT_MEADOW) {
+        if (radialDist <= 1.15) {
+          notifications.push({ kind: 'JOYFUL_PETAL_BURST', x: ev.x, z: ev.z });
+        }
+      } else if (state.terminalStateId === TERMINAL_STATES.HUDDLED_GARDEN) {
+        if (radialDist <= 1.15) {
+          notifications.push({ kind: 'HUDDLED_CLUSTER_NOD', x: ev.x, z: ev.z });
+        }
+      } else if (state.terminalStateId === TERMINAL_STATES.OVERLOAD_DORMANCY) {
+        if (radialDist <= 1.15) {
+          notifications.push({ kind: 'DORMANT_SHELL_TREMOR', x: ev.x, z: ev.z });
+        }
+      } else {
+        // 未到達状態：ふたの現在領域とタップ3D座標で分岐
+        const zone = classifyLidZone(state.lidAngle);
+        if (zone === 'LID_SEALED' && ev.targetType === 'GLASS') {
+          // 密閉中のガラスタップ：成長は妨げず水滴と霧だけを局所的に揺らす
+          notifications.push({ kind: 'CLOSED_GLASS_TEASE', x: ev.x, y: ev.y, z: ev.z });
+        } else if (zone === 'LID_WIDE_OPEN' && radialDist <= 1.12 && ev.targetType === 'INTERIOR') {
+          // 開放中の植物・土タップ（良かれと思った「世話」が逆効果になる連鎖発火）
+          state.openCareTapCount += 1;
+          state.postureState = 'RECOILING';
+          state.recoilTimer = 1.15;
+          state.lastRecoilOrigin = { x: ev.x, z: ev.z };
+          if (state.growthStage > 0) {
+            state.growthStage -= 1;
+          }
+          state.pendingTraceDrops += 1;
+          notifications.push({ kind: 'OPEN_CARE_BACKFIRE', x: ev.x, z: ev.z, newStage: state.growthStage });
+        } else {
+          // 温室の外（木机など）や半開きガラスへの空振りタップ
+          notifications.push({ kind: 'OUTSIDE_DUST_TAP', x: ev.x, z: ev.z });
+        }
+      }
+    }
+  }
+
+  // ふた角度の平滑追従と最小角度制約
+  state.lidAngle = Math.max(state.lidMinAngle, Math.min(CONFIG.LID_MAX_ANGLE, state.lidAngle));
+  const prevZone = state.lidZone;
+  const currentZone = classifyLidZone(state.lidAngle);
+  state.lidZone = currentZone;
+
+  // 要素A -> 要素B/C: ふた状態変化の検知
+  if (currentZone === 'LID_SEALED' && state.canGenerateMist) {
+    if (!state.wasSealedSinceLastPeek) {
+      state.wasSealedSinceLastPeek = true;
+      state.peekShockFiredThisOpen = false;
+      notifications.push({ kind: 'LATCH_SEALED' });
+    }
+  } else if (currentZone === 'LID_AJAR_DRAFT') {
+    // 少しでも浮いている半開き領域：霧が満ちず成長タイマーが停止する
+    state.mistCalmTimer = 0;
+    state.growthPulseTimer = 0;
+    if (state.terminalStateId === TERMINAL_STATES.NONE) {
+      state.postureState = 'DRAFT_SHIVER';
+    }
+  } else if (currentZone === 'LID_WIDE_OPEN') {
+    // 満開前の開放のぞき見検知
+    if (
+      state.terminalStateId === TERMINAL_STATES.NONE &&
+      state.growthStage < CONFIG.MAX_GROWTH_STAGE &&
+      state.wasSealedSinceLastPeek &&
+      !state.peekShockFiredThisOpen
+    ) {
+      state.peekShockFiredThisOpen = true;
+      state.wasSealedSinceLastPeek = false;
+      state.prematurePeekCount += 1;
+      state.postureState = 'RECOILING';
+      state.recoilTimer = 1.25;
+      state.lastRecoilOrigin = { x: 0, z: 0.25 };
+      if (state.growthStage > 0) {
+        state.growthStage -= 1;
+      }
+      state.pendingTraceDrops += 1;
+      notifications.push({ kind: 'PREMATURE_PEEK_SHOCK', newStage: state.growthStage });
+    }
+
+    // 満開完了後の開放クライマックス到達判定（入力された開度と蓄積履歴による排他的分岐）
+    if (
+      state.terminalStateId === TERMINAL_STATES.NONE &&
+      state.growthStage === CONFIG.MAX_GROWTH_STAGE &&
+      state.lidAngle >= CONFIG.LID_BLOOM_UNLOCK_MIN
+    ) {
+      state.rimPetalSignalActive = false;
+      state.canGenerateMist = false;
+      state.canGrow = false;
+      state.plantsShy = false;
+      state.stayRodLatched = true;
+
+      if (state.interferenceCount <= CONFIG.RADIANT_MAX_INTERFERENCE) {
+        state.terminalStateId = TERMINAL_STATES.RADIANT_MEADOW;
+        state.bloomArchetype = 'RADIANT';
+        state.postureState = 'BLOOM_PROUD';
+        state.lidMinAngle = 0.92;
+        state.lidAngle = Math.max(state.lidAngle, 0.92);
+        state.nextTapActionMode = 'JOYFUL_PETAL_BURST';
+        notifications.push({ kind: 'TERMINAL_REACHED', stateId: TERMINAL_STATES.RADIANT_MEADOW });
+      } else if (
+        state.interferenceCount >= CONFIG.HUDDLED_MIN_INTERFERENCE &&
+        state.interferenceCount <= CONFIG.HUDDLED_MAX_INTERFERENCE
+      ) {
+        state.terminalStateId = TERMINAL_STATES.HUDDLED_GARDEN;
+        state.bloomArchetype = 'HUDDLED';
+        state.postureState = 'BLOOM_HUDDLED';
+        state.lidMinAngle = 0.88;
+        state.lidAngle = Math.max(state.lidAngle, 0.88);
+        state.nextTapActionMode = 'HUDDLED_CLUSTER_NOD';
+        notifications.push({ kind: 'TERMINAL_REACHED', stateId: TERMINAL_STATES.HUDDLED_GARDEN });
+      }
+    }
+  }
+
+  // 伝播系統2 (要素C -> 要素D -> 要素A/C): 縮んだ植物から落ちた痕跡が木枠に蓄積し、警戒遅延と過負荷休眠を駆動
+  while (state.pendingTraceDrops > 0) {
+    state.pendingTraceDrops -= 1;
+    state.interferenceCount = Math.min(CONFIG.MAX_SILL_TRACES, state.interferenceCount + 1);
+    state.requiredCalmSeconds =
+      CONFIG.BASE_CALM_DELAY_SEC + state.interferenceCount * CONFIG.WARINESS_DELAY_PER_TRACE;
+    state.bloomShynessRatio = Math.min(1.0, state.interferenceCount / CONFIG.HUDDLED_MAX_INTERFERENCE);
+    notifications.push({ kind: 'SILL_TRACE_ADDED', count: state.interferenceCount });
+
+    // 過干渉による休眠硬化破綻（自動補正を行わない独立した目標不成立状態）
+    if (
+      state.interferenceCount >= CONFIG.OVERLOAD_INTERFERENCE_LIMIT &&
+      state.growthStage < CONFIG.MAX_GROWTH_STAGE &&
+      state.terminalStateId === TERMINAL_STATES.NONE
+    ) {
+      state.terminalStateId = TERMINAL_STATES.OVERLOAD_DORMANCY;
+      state.bloomArchetype = 'DORMANT_FAILED';
+      state.postureState = 'DORMANT_LOCKED';
+      state.canGenerateMist = false;
+      state.canGrow = false;
+      state.sillWedgeJammed = true;
+      state.lidMinAngle = CONFIG.LID_WEDGE_JAM_ANGLE;
+      state.lidAngle = Math.max(state.lidAngle, CONFIG.LID_WEDGE_JAM_ANGLE);
+      state.lidZone = classifyLidZone(state.lidAngle);
+      state.mistDensity = 0.0;
+      state.rimPetalSignalActive = false;
+      state.nextTapActionMode = 'DORMANT_SHELL_TREMOR';
+      notifications.push({ kind: 'TERMINAL_REACHED', stateId: TERMINAL_STATES.OVERLOAD_DORMANCY });
+    }
+  }
+
+  // 伝播系統1 (要素A -> 要素B -> 要素C -> 要素D): 密閉 -> 霧充填 -> 植物段階成長 -> 満開合図の花びら漏れ
+  if (state.lidZone === 'LID_SEALED' && state.canGenerateMist && state.terminalStateId === TERMINAL_STATES.NONE) {
+    state.mistDensity = Math.min(1.0, state.mistDensity + dt * 0.68);
+    if (state.mistDensity >= 0.72) {
+      state.mistCalmTimer += dt;
+      if (state.mistCalmTimer >= state.requiredCalmSeconds && state.canGrow) {
+        state.postureState = 'CALM_GROWING';
+        if (state.growthStage < CONFIG.MAX_GROWTH_STAGE) {
+          const stepNeeded =
+            state.growthStage < state.rootFoundationStage
+              ? CONFIG.GROWTH_STEP_REGROW_SEC
+              : CONFIG.GROWTH_STEP_VIRGIN_SEC;
+          state.growthPulseTimer += dt;
+          if (state.growthPulseTimer >= stepNeeded) {
+            state.growthPulseTimer -= stepNeeded;
+            state.growthPulseReadyCount += 1;
+          }
+        }
+      }
+    }
+  } else {
+    // 非密閉時は霧が外へ流れ出す（半開き時はゆっくり漏れ、全開時は一気に晴れる）
+    const clearRate = state.lidZone === 'LID_AJAR_DRAFT' ? 0.45 : 1.55;
+    state.mistDensity = Math.max(0.0, state.mistDensity - dt * clearRate);
+    state.mistCalmTimer = 0.0;
+    state.growthPulseTimer = 0.0;
+  }
+
+  // 要素Bの成長パルス発火 -> 要素C（植物段階と根株土台）の更新
+  while (state.growthPulseReadyCount > 0) {
+    state.growthPulseReadyCount -= 1;
+    if (state.growthStage < CONFIG.MAX_GROWTH_STAGE && state.canGrow) {
+      state.growthStage += 1;
+      state.rootFoundationStage = Math.max(state.rootFoundationStage, state.growthStage);
+      state.dropletSlideEvents += 1;
+      notifications.push({
+        kind: 'PLANT_STAGE_ADVANCED',
+        stage: state.growthStage,
+        foundation: state.rootFoundationStage
+      });
+    }
+  }
+
+  // 要素C（最終段階到達） -> 要素D（霧の花色発光＆隙間からの花びらこぼれ合図）
+  if (
+    state.growthStage === CONFIG.MAX_GROWTH_STAGE &&
+    state.lidZone === 'LID_SEALED' &&
+    state.terminalStateId === TERMINAL_STATES.NONE
+  ) {
+    state.mistBloomTint = Math.min(1.0, state.mistBloomTint + dt * 0.85);
+    if (!state.rimPetalSignalActive) {
+      state.rimPetalSignalActive = true;
+      notifications.push({ kind: 'FULL_BLOOM_MIST_SIGNAL' });
+    }
+  } else {
+    state.mistBloomTint = Math.max(0.0, state.mistBloomTint - dt * 1.4);
+    if (state.lidZone !== 'LID_SEALED') {
+      state.rimPetalSignalActive = false;
+    }
+  }
+
+  if (state.recoilTimer > 0) {
+    state.recoilTimer = Math.max(0, state.recoilTimer - dt);
+    if (state.recoilTimer === 0 && state.terminalStateId === TERMINAL_STATES.NONE) {
+      state.postureState = state.lidZone === 'LID_SEALED' ? 'CALM_GROWING' : 'IDLE_OPEN';
+    }
+  }
+
+  if (prevZone !== currentZone) {
+    notifications.push({ kind: 'LID_ZONE_CHANGED', from: prevZone, to: currentZone });
+  }
+
+  return notifications;
+}
+
+/* ----------------------------------------------------------------------------
+   完了条件4 検証用アサーション関数（3つの具体的入力値→3種類の排他的到達状態ID）
+   ---------------------------------------------------------------------------- */
+function verifyGreenhouseTransitions() {
+  // ケース1：下方向ドラッグで完全密閉し、手出しゼロ（interferenceCount = 0）で22秒待ってから上方向ドラッグで開放
+  const s1 = createCoreState();
+  stepCoreSimulation(s1, 0.016, [{ type: 'LID_DRAG', startAngle: 0.90, dragNormY: +0.95 }]);
+  for (let i = 0; i < 220; i++) stepCoreSimulation(s1, 0.1, []);
+  stepCoreSimulation(s1, 0.016, [{ type: 'LID_DRAG', startAngle: s1.lidAngle, dragNormY: -0.90 }]);
+
+  // ケース2：範囲中央の干渉（途中で2回のぞき＋開放タップ3回＝計5回干渉）後、密閉して32秒待ち、開放
+  const s2 = createCoreState();
+  // 1回目の密閉 -> 途中開放のぞき (1) + 開放世話タップ3回 (2,3,4)
+  stepCoreSimulation(s2, 0.016, [{ type: 'LID_DRAG', startAngle: 0.90, dragNormY: +0.95 }]);
+  for (let i = 0; i < 40; i++) stepCoreSimulation(s2, 0.1, []);
+  stepCoreSimulation(s2, 0.016, [{ type: 'LID_DRAG', startAngle: s2.lidAngle, dragNormY: -0.85 }]);
+  stepCoreSimulation(s2, 0.05, [{ type: 'WORLD_TAP', targetType: 'INTERIOR', x: 0.15, z: 0.1 }]);
+  stepCoreSimulation(s2, 0.05, [{ type: 'WORLD_TAP', targetType: 'INTERIOR', x: -0.2, z: 0.12 }]);
+  stepCoreSimulation(s2, 0.05, [{ type: 'WORLD_TAP', targetType: 'INTERIOR', x: 0.05, z: -0.15 }]);
+  // 2回目の密閉 -> 途中開放のぞき (5)
+  stepCoreSimulation(s2, 0.016, [{ type: 'LID_DRAG', startAngle: s2.lidAngle, dragNormY: +0.95 }]);
+  for (let i = 0; i < 20; i++) stepCoreSimulation(s2, 0.1, []);
+  stepCoreSimulation(s2, 0.016, [{ type: 'LID_DRAG', startAngle: s2.lidAngle, dragNormY: -0.85 }]);
+  // 再び密閉して警戒遅延＋全6段階成長まで32秒待機 -> 最後に開放
+  stepCoreSimulation(s2, 0.016, [{ type: 'LID_DRAG', startAngle: s2.lidAngle, dragNormY: +0.95 }]);
+  for (let i = 0; i < 320; i++) stepCoreSimulation(s2, 0.1, []);
+  stepCoreSimulation(s2, 0.016, [{ type: 'LID_DRAG', startAngle: s2.lidAngle, dragNormY: -0.90 }]);
+
+  // ケース3：最大干渉（満開前に開放したまま連続タップで計8回干渉）-> 自動補正なしの休眠破綻状態
+  const s3 = createCoreState();
+  stepCoreSimulation(s3, 0.016, [{ type: 'LID_DRAG', startAngle: 0.90, dragNormY: +0.95 }]);
+  stepCoreSimulation(s3, 0.2, []);
+  stepCoreSimulation(s3, 0.016, [{ type: 'LID_DRAG', startAngle: s3.lidAngle, dragNormY: -0.90 }]); // のぞき1回目
+  for (let k = 0; k < 7; k++) {
+    stepCoreSimulation(s3, 0.05, [{ type: 'WORLD_TAP', targetType: 'INTERIOR', x: (k % 3 - 1) * 0.25, z: 0.1 }]);
+  }
+  // 破綻後に閉めようとしても木枠の挟まり(0.09rad)で密閉できず自動回復しないことも検証
+  stepCoreSimulation(s3, 0.016, [{ type: 'LID_DRAG', startAngle: s3.lidAngle, dragNormY: +1.0 }]);
+  for (let i = 0; i < 100; i++) stepCoreSimulation(s3, 0.1, []);
+
+  // 半開き（範囲中央ドラッグ dragNormY = +0.42 -> angle ≈ 0.39）が密閉にも全開にも吸収されないことも検証
+  const sMid = createCoreState();
+  stepCoreSimulation(sMid, 0.016, [{ type: 'LID_DRAG', startAngle: 0.90, dragNormY: +0.42 }]);
+
+  const ok =
+    s1.terminalStateId === TERMINAL_STATES.RADIANT_MEADOW &&
+    s2.terminalStateId === TERMINAL_STATES.HUDDLED_GARDEN &&
+    s3.terminalStateId === TERMINAL_STATES.OVERLOAD_DORMANCY &&
+    s3.lidZone === 'LID_AJAR_DRAFT' &&
+    sMid.lidZone === 'LID_AJAR_DRAFT';
+
+  console.assert(ok, 'State transition verification failed', { s1, s2, s3, sMid });
+  return {
+    passed: ok,
+    case1: { input: { dragNormY: 0.95, waitSec: 22.0, interference: s1.interferenceCount, openDragNormY: -0.90 }, stateId: s1.terminalStateId, nextTap: s1.nextTapActionMode },
+    case2: { input: { dragNormY: 0.95, waitSec: 32.0, interference: s2.interferenceCount, openDragNormY: -0.90 }, stateId: s2.terminalStateId, nextTap: s2.nextTapActionMode },
+    case3: { input: { openDragNormY: -0.90, careTaps: 7, interference: s3.interferenceCount }, stateId: s3.terminalStateId, jammedMinAngle: s3.lidMinAngle, nextTap: s3.nextTapActionMode },
+    midDragZone: sMid.lidZone
+  };
+}
+window.verifyGreenhouseTransitions = verifyGreenhouseTransitions;
+verifyGreenhouseTransitions();
+
+/* ----------------------------------------------------------------------------
+   プロシージャル環境音シンセサイザー（外部音源不要・最初の操作で自動起動）
+   ---------------------------------------------------------------------------- */
+class BotanicalAudio {
+  constructor() {
+    this.ctx = null;
+  }
+  unlock() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) this.ctx = new AC();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+  }
+  playTone(freq, duration = 0.25, type = 'sine', gainPeak = 0.06, slideTo = null) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + duration);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(gainPeak, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.03);
+  }
+  latchSeal() {
+    this.playTone(310, 0.09, 'triangle', 0.07, 190);
+    setTimeout(() => this.playTone(520, 0.14, 'sine', 0.045, 480), 45);
+  }
+  growthDrop(stage) {
+    const scale = [392, 440, 493.88, 587.33, 659.25, 783.99, 880];
+    const f = scale[Math.min(scale.length - 1, stage)];
+    this.playTone(f, 0.42, 'sine', 0.05, f * 1.015);
+  }
+  glassTap() {
+    this.playTone(1180, 0.11, 'sine', 0.045, 920);
+  }
+  recoilShrink() {
+    this.playTone(350, 0.28, 'triangle', 0.055, 195);
+  }
+  fullBloomSignal() {
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, idx) => {
+      setTimeout(() => this.playTone(f, 0.65, 'sine', 0.045), idx * 95);
+    });
+  }
+  grandMeadowChord() {
+    [261.63, 329.63, 392.0, 523.25, 659.25, 783.99].forEach((f, idx) => {
+      setTimeout(() => this.playTone(f, 1.3, 'sine', 0.055), idx * 70);
+    });
+  }
+  huddledChord() {
+    [293.66, 349.23, 440.0, 523.25, 659.25].forEach((f, idx) => {
+      setTimeout(() => this.playTone(f, 1.1, 'sine', 0.045), idx * 90);
+    });
+  }
+  dormantHollow() {
+    this.playTone(185, 0.45, 'triangle', 0.06, 128);
+    setTimeout(() => this.playTone(146, 0.55, 'sine', 0.05, 110), 120);
+  }
+}
+
+/* ----------------------------------------------------------------------------
+   Three.js モジュール読み込み（複数CDNフォールバック対応）
+   ---------------------------------------------------------------------------- */
+async function loadThree() {
+  const urls = [
+    'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js',
+    'https://unpkg.com/three@0.160.0/build/three.module.js',
+    'https://esm.sh/three@0.160.0'
+  ];
+  for (const url of urls) {
+    try {
+      const mod = await import(url);
+      if (mod && mod.WebGLRenderer) return mod;
+    } catch (_) {}
+  }
+  throw new Error('Three.js failed to load');
+}
+
+/* ----------------------------------------------------------------------------
+   プロシージャルPBRテクスチャ＆立体植物ジオメトリ生成
+   ---------------------------------------------------------------------------- */
+function createWoodTexture(THREE) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#6e4e35';
+  ctx.fillRect(0, 0, 512, 512);
+  for (let y = 0; y < 512; y += 2) {
+    const wave = Math.sin(y * 0.045) * 14 + Math.cos(y * 0.013) * 9;
+    const shade = 88 + Math.floor(Math.sin((y + wave) * 0.11) * 18);
+    ctx.fillStyle = `rgb(${shade + 24}, ${Math.floor(shade * 0.76)}, ${Math.floor(shade * 0.52)})`;
+    ctx.fillRect(0, y, 512, 2);
+  }
+  for (let i = 0; i < 180; i++) {
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(42,26,14,0.10)' : 'rgba(210,175,135,0.06)';
+    ctx.fillRect(Math.random() * 512, Math.random() * 512, 60 + Math.random() * 140, 1.5);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createSoilTexture(THREE) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#36281e';
+  ctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 2200; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const r = 1 + Math.random() * 3.2;
+    const v = 30 + Math.floor(Math.random() * 45);
+    ctx.fillStyle = `rgb(${v + 12}, ${v + 4}, ${v - 4})`;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createFrostTexture(THREE) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#dce6e2';
+  ctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 220; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const rad = 10 + Math.random() * 34;
+    const g = ctx.createRadialGradient(x, y, 1, x, y, rad);
+    g.addColorStop(0, 'rgba(255,255,255,0.45)');
+    g.addColorStop(1, 'rgba(215,228,224,0.0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// 立体的な反り・厚みを持つ葉メッシュ用ジオメトリ（スプライト禁止・実在3Dメッシュ）
+function createCurvedLeafGeometry(THREE, length = 0.16, width = 0.065, arch = 0.035) {
+  const segU = 5;
+  const segV = 8;
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+
+  for (let iv = 0; iv <= segV; iv++) {
+    const v = iv / segV; // 0 = 付け根, 1 = 葉先
+    const profile = Math.sin(Math.pow(v, 0.72) * Math.PI);
+    const halfW = width * 0.5 * profile;
+    const z = v * length;
+    const spineY = Math.sin(v * Math.PI * 0.85) * arch - v * v * arch * 0.65;
+
+    for (let iu = 0; iu <= segU; iu++) {
+      const u = (iu / segU) * 2 - 1; // -1 .. +1
+      const x = u * halfW;
+      const cupY = (1 - u * u) * 0.011 * profile;
+      positions.push(x, spineY + cupY, z);
+      uvs.push(iu / segU, v);
+    }
+  }
+  for (let iv = 0; iv < segV; iv++) {
+    for (let iu = 0; iu < segU; iu++) {
+      const a = iv * (segU + 1) + iu;
+      const b = a + 1;
+      const c = a + (segU + 1);
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// 立体的なカップ形状を持つ花弁ジオメトリ
+function createCuppedPetalGeometry(THREE, length = 0.12, width = 0.075, cup = 0.028) {
+  const segU = 6;
+  const segV = 7;
+  const positions = [];
+  const indices = [];
+
+  for (let iv = 0; iv <= segV; iv++) {
+    const v = iv / segV;
+    const widthCurve = Math.sin(Math.pow(v, 0.62) * Math.PI * 0.96);
+    const halfW = width * 0.5 * (0.22 + 0.88 * widthCurve);
+    const z = v * length;
+    const liftY = Math.sin(v * Math.PI * 0.78) * cup;
+
+    for (let iu = 0; iu <= segU; iu++) {
+      const u = (iu / segU) * 2 - 1;
+      const x = u * halfW;
+      const bowlY = (u * u) * 0.016 * Math.sin(v * Math.PI);
+      positions.push(x, liftY + bowlY, z);
+    }
+  }
+  for (let iv = 0; iv < segV; iv++) {
+    for (let iu = 0; iu < segU; iu++) {
+      const a = iv * (segU + 1) + iu;
+      const b = a + 1;
+      const c = a + (segU + 1);
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// PMREM用のプロシージャル環境光シーン
+function buildProceduralEnvScene(THREE) {
+  const envScene = new THREE.Scene();
+  const skyGeo = new THREE.SphereGeometry(20, 24, 16);
+  const skyMat = new THREE.MeshBasicMaterial({ color: 0xd9ecff, side: THREE.BackSide });
+  envScene.add(new THREE.Mesh(skyGeo, skyMat));
+
+  const groundBounce = new THREE.Mesh(
+    new THREE.CircleGeometry(18, 24),
+    new THREE.MeshBasicMaterial({ color: 0x6f5c46, side: THREE.DoubleSide })
+  );
+  groundBounce.rotation.x = -Math.PI / 2;
+  groundBounce.position.y = -3;
+  envScene.add(groundBounce);
+
+  const sunPanel = new THREE.Mesh(
+    new THREE.PlaneGeometry(9, 9),
+    new THREE.MeshBasicMaterial({ color: 0xfff5db, side: THREE.DoubleSide })
+  );
+  sunPanel.position.set(7, 9, 6);
+  sunPanel.lookAt(0, 0, 0);
+  envScene.add(sunPanel);
+
+  const rimPanel = new THREE.Mesh(
+    new THREE.PlaneGeometry(10, 7),
+    new THREE.MeshBasicMaterial({ color: 0xbbe0ff, side: THREE.DoubleSide })
+  );
+  rimPanel.position.set(-8, 5, -7);
+  rimPanel.lookAt(0, 0, 0);
+  envScene.add(rimPanel);
+
+  return envScene;
+}
+
+/* ----------------------------------------------------------------------------
+   メイン3Dアプリケーション構築
+   ---------------------------------------------------------------------------- */
+async function startApp() {
+  const THREE = await loadThree();
+  const audio = new BotanicalAudio();
+  const coreState = createCoreState();
+
+  const canvas = document.getElementById('stage');
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: true,
+    powerPreference: 'high-performance'
+  });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.06;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xc8d8cc);
+  scene.fog = new THREE.FogExp2(0xc8d8cc, 0.052);
+
+  // PMREM環境マップ生成（ガラス・真鍮・水滴・葉のPBR反射）
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const envRT = pmrem.fromScene(buildProceduralEnvScene(THREE), 0.035);
+  scene.environment = envRT.texture;
+
+  // 透視投影カメラ（固定カメラ禁止：ユーザー操作とふた開閉で実際に3D遠近が変化）
+  const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 45);
+  const camCtrl = {
+    azimuth: 0.22,
+    targetAzimuth: 0.22,
+    elevation: 0.44,
+    targetElevation: 0.44,
+    baseDist: 3.85,
+    lookY: 0.72
+  };
+
+  // ライティング（環境光＋影付き太陽光＋逆光リムライト＋温室内部の花明かり）
+  const hemiLight = new THREE.HemisphereLight(0xe4f1ff, 0x614e3a, 0.85);
+  scene.add(hemiLight);
+
+  const sunLight = new THREE.DirectionalLight(0xfff1d6, 2.35);
+  sunLight.position.set(3.8, 6.2, 4.2);
+  sunLight.castShadow = true;
+  sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.shadow.camera.near = 1.0;
+  sunLight.shadow.camera.far = 16.0;
+  sunLight.shadow.camera.left = -3.2;
+  sunLight.shadow.camera.right = 3.2;
+  sunLight.shadow.camera.top = 3.2;
+  sunLight.shadow.camera.bottom = -3.2;
+  sunLight.shadow.bias = -0.0006;
+  scene.add(sunLight);
+
+  const backRimLight = new THREE.DirectionalLight(0xaad2ff, 0.85);
+  backRimLight.position.set(-3.5, 3.8, -4.4);
+  scene.add(backRimLight);
+
+  const interiorBloomLight = new THREE.PointLight(0xffb98b, 0.0, 3.2, 1.6);
+  interiorBloomLight.position.set(0, 0.82, 0);
+  scene.add(interiorBloomLight);
+
+  // PBRマテリアル群
+  const woodTex = createWoodTexture(THREE);
+  const soilTex = createSoilTexture(THREE);
+  const frostTex = createFrostTexture(THREE);
+
+  const oakMat = new THREE.MeshStandardMaterial({
+    map: woodTex,
+    roughness: 0.72,
+    metalness: 0.05,
+    envMapIntensity: 0.7
+  });
+  const tableWoodMat = new THREE.MeshStandardMaterial({
+    map: woodTex,
+    color: 0xbfa388,
+    roughness: 0.82,
+    metalness: 0.03
+  });
+  const frameBronzeWoodMat = new THREE.MeshStandardMaterial({
+    map: woodTex,
+    color: 0x7b5b40,
+    roughness: 0.62,
+    metalness: 0.14
+  });
+  const brassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xe3ba63,
+    roughness: 0.24,
+    metalness: 0.92,
+    clearcoat: 0.4,
+    envMapIntensity: 1.5
+  });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xeef8f5,
+    transparent: true,
+    opacity: 0.23,
+    roughness: 0.07,
+    metalness: 0.05,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    envMapIntensity: 1.85,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+  const soilMat = new THREE.MeshStandardMaterial({
+    map: soilTex,
+    roughness: 0.95,
+    metalness: 0.02
+  });
+  const mossMat = new THREE.MeshStandardMaterial({
+    color: 0x4b7442,
+    roughness: 0.88,
+    metalness: 0.02
+  });
+  const dropletMat = new THREE.MeshPhysicalMaterial({
+    color: 0xf2fbff,
+    transparent: true,
+    opacity: 0.78,
+    roughness: 0.04,
+    metalness: 0.05,
+    clearcoat: 1.0,
+    envMapIntensity: 2.1
+  });
+
+  /* --------------------------------------------------------------------------
+     地面・石畳・木製作業台（すべて実在の3Dメッシュで構成）
+     -------------------------------------------------------------------------- */
+  const worldGroup = new THREE.Group();
+  scene.add(worldGroup);
+
+  // 庭園の地面メッシュ
+  const courtyardGround = new THREE.Mesh(
+    new THREE.CylinderGeometry(11, 11, 0.3, 48),
+    new THREE.MeshStandardMaterial({ color: 0x7a8c77, roughness: 0.96, metalness: 0.0 })
+  );
+  courtyardGround.position.y = -1.42;
+  courtyardGround.receiveShadow = true;
+  worldGroup.add(courtyardGround);
+
+  // 庭の踏み石メッシュ群
+  const stoneMat = new THREE.MeshStandardMaterial({ color: 0x9aa099, roughness: 0.86, metalness: 0.04 });
+  for (let i = 0; i < 9; i++) {
+    const ang = (i / 9) * Math.PI * 2 + 0.3;
+    const rad = 2.7 + (i % 3) * 0.85;
+    const stone = new THREE.Mesh(new THREE.CylinderGeometry(0.45 + (i % 2) * 0.16, 0.52, 0.09, 9), stoneMat);
+    stone.position.set(Math.cos(ang) * rad, -1.24, Math.sin(ang) * rad);
+    stone.rotation.y = i * 0.8;
+    stone.receiveShadow = true;
+    stone.castShadow = true;
+    worldGroup.add(stone);
+  }
+
+  // 木製作業台（5枚の厚板天板＋4本脚＋貫）
+  const tableGroup = new THREE.Group();
+  worldGroup.add(tableGroup);
+  const tableInteractiveMeshes = [];
+
+  for (let p = 0; p < 5; p++) {
+    const plank = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.11, 0.44), tableWoodMat);
+    plank.position.set(0, -0.055, -0.92 + p * 0.46);
+    plank.receiveShadow = true;
+    plank.castShadow = true;
+    tableGroup.add(plank);
+    tableInteractiveMeshes.push(plank);
+  }
+  const legPositions = [
+    [-1.48, -0.68, -0.88],
+    [1.48, -0.68, -0.88],
+    [-1.48, -0.68, 0.88],
+    [1.48, -0.68, 0.88]
+  ];
+  for (const [lx, ly, lz] of legPositions) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.18, 0.14), oakMat);
+    leg.position.set(lx, ly, lz);
+    leg.castShadow = true;
+    leg.receiveShadow = true;
+    tableGroup.add(leg);
+  }
+
+  // 作業台上の小石・素焼き鉢（3D空間の奥行き参照物）
+  const potMat = new THREE.MeshStandardMaterial({ color: 0xb56947, roughness: 0.78, metalness: 0.04 });
+  const sidePot = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.12, 0.24, 18), potMat);
+  sidePot.position.set(-1.32, 0.12, -0.45);
+  sidePot.castShadow = true;
+  sidePot.receiveShadow = true;
+  tableGroup.add(sidePot);
+  const potRim = new THREE.Mesh(new THREE.TorusGeometry(0.168, 0.02, 10, 22), potMat);
+  potRim.rotation.x = Math.PI / 2;
+  potRim.position.set(-1.32, 0.23, -0.45);
+  potRim.castShadow = true;
+  tableGroup.add(potRim);
+
+  for (let i = 0; i < 4; i++) {
+    const peb = new THREE.Mesh(new THREE.DodecahedronGeometry(0.045 + i * 0.01, 1), stoneMat);
+    peb.scale.set(1.2, 0.65, 1.0);
+    peb.position.set(1.22 + (i % 2) * 0.13, 0.024, 0.42 + Math.floor(i / 2) * 0.12);
+    peb.castShadow = true;
+    peb.receiveShadow = true;
+    tableGroup.add(peb);
+  }
+
+  /* --------------------------------------------------------------------------
+     3Dガラス温室本体（木枠土台・手前シル棚・下部ガラス壁・ヒンジ式切妻ガラスふた）
+     -------------------------------------------------------------------------- */
+  const greenhouseGroup = new THREE.Group();
+  worldGroup.add(greenhouseGroup);
+
+  const GH_W = 1.88;   // 幅 (x: -0.94 .. +0.94)
+  const GH_D = 1.32;   // 奥行 (z: -0.66 .. +0.66)
+  const BASE_H = 0.30; // 木枠土台高さ
+  const WALL_H = 0.62; // 下部ガラス壁高さ (上端 y = 0.92)
+  const ROOF_TOP_Y = 0.92;
+  const GABLE_H = 0.50; // 切妻屋根の棟高さ
+
+  // 土台外枠4辺
+  const wallThick = 0.08;
+  const baseFront = new THREE.Mesh(new THREE.BoxGeometry(GH_W, BASE_H, wallThick), oakMat);
+  baseFront.position.set(0, BASE_H / 2, GH_D / 2 - wallThick / 2);
+  baseFront.castShadow = true;
+  baseFront.receiveShadow = true;
+  greenhouseGroup.add(baseFront);
+
+  const baseBack = baseFront.clone();
+  baseBack.position.z = -GH_D / 2 + wallThick / 2;
+  greenhouseGroup.add(baseBack);
+
+  const baseLeft = new THREE.Mesh(new THREE.BoxGeometry(wallThick, BASE_H, GH_D - wallThick * 2), oakMat);
+  baseLeft.position.set(-GH_W / 2 + wallThick / 2, BASE_H / 2, 0);
+  baseLeft.castShadow = true;
+  baseLeft.receiveShadow = true;
+  greenhouseGroup.add(baseLeft);
+
+  const baseRight = baseLeft.clone();
+  baseRight.position.x = GH_W / 2 - wallThick / 2;
+  greenhouseGroup.add(baseRight);
+
+  // 手前の木枠棚（シル：のぞいた・かまった痕跡の小葉と露が1つずつ溜まる舞台）
+  const frontSillMesh = new THREE.Mesh(new THREE.BoxGeometry(GH_W + 0.14, 0.065, 0.22), oakMat);
+  frontSillMesh.position.set(0, BASE_H - 0.01, GH_D / 2 + 0.085);
+  frontSillMesh.castShadow = true;
+  frontSillMesh.receiveShadow = true;
+  greenhouseGroup.add(frontSillMesh);
+
+  // 温室内の立体土壌メッシュ（起伏付き）
+  const soilGeo = new THREE.PlaneGeometry(GH_W - 0.16, GH_D - 0.16, 22, 16);
+  const soilPos = soilGeo.attributes.position;
+  for (let i = 0; i < soilPos.count; i++) {
+    const sx = soilPos.getX(i);
+    const sy = soilPos.getY(i);
+    const mound = Math.cos(sx * 1.5) * Math.cos(sy * 1.9) * 0.038 + Math.sin(sx * 5.0 + sy * 4.0) * 0.008;
+    soilPos.setZ(i, mound);
+  }
+  soilGeo.computeVertexNormals();
+  const soilMesh = new THREE.Mesh(soilGeo, soilMat);
+  soilMesh.rotation.x = -Math.PI / 2;
+  soilMesh.position.y = BASE_H - 0.025;
+  soilMesh.receiveShadow = true;
+  greenhouseGroup.add(soilMesh);
+
+  // 下部ガラス壁の4隅柱＋上枠＋ガラス面
+  const postGeo = new THREE.BoxGeometry(0.055, WALL_H, 0.055);
+  const cornerCoords = [
+    [-GH_W / 2 + 0.03, -GH_D / 2 + 0.03],
+    [GH_W / 2 - 0.03, -GH_D / 2 + 0.03],
+    [-GH_W / 2 + 0.03, GH_D / 2 - 0.03],
+    [GH_W / 2 - 0.03, GH_D / 2 - 0.03]
+  ];
+  for (const [cx, cz] of cornerCoords) {
+    const post = new THREE.Mesh(postGeo, frameBronzeWoodMat);
+    post.position.set(cx, BASE_H + WALL_H / 2, cz);
+    post.castShadow = true;
+    post.receiveShadow = true;
+    greenhouseGroup.add(post);
+  }
+  // 中間マリオン柱（前後2本ずつ）
+  for (const mx of [-0.31, 0.31]) {
+    for (const mz of [-GH_D / 2 + 0.03, GH_D / 2 - 0.03]) {
+      const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.032, WALL_H, 0.036), frameBronzeWoodMat);
+      mullion.position.set(mx, BASE_H + WALL_H / 2, mz);
+      mullion.castShadow = true;
+      greenhouseGroup.add(mullion);
+    }
+  }
+  // 上部リム枠
+  const rimFront = new THREE.Mesh(new THREE.BoxGeometry(GH_W, 0.04, 0.055), frameBronzeWoodMat);
+  rimFront.position.set(0, ROOF_TOP_Y - 0.02, GH_D / 2 - 0.03);
+  rimFront.castShadow = true;
+  greenhouseGroup.add(rimFront);
+  const rimBack = rimFront.clone();
+  rimBack.position.z = -GH_D / 2 + 0.03;
+  greenhouseGroup.add(rimBack);
+  const rimLeft = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.04, GH_D), frameBronzeWoodMat);
+  rimLeft.position.set(-GH_W / 2 + 0.03, ROOF_TOP_Y - 0.02, 0);
+  greenhouseGroup.add(rimLeft);
+  const rimRight = rimLeft.clone();
+  rimRight.position.x = GH_W / 2 - 0.03;
+  greenhouseGroup.add(rimRight);
+
+  // 下部4面ガラスパネル
+  const lowerGlassMeshes = [];
+  const frontWallGlass = new THREE.Mesh(new THREE.PlaneGeometry(GH_W - 0.08, WALL_H - 0.04), glassMat);
+  frontWallGlass.position.set(0, BASE_H + WALL_H / 2, GH_D / 2 - 0.03);
+  frontWallGlass.renderOrder = 20;
+  greenhouseGroup.add(frontWallGlass);
+  lowerGlassMeshes.push(frontWallGlass);
+
+  const backWallGlass = frontWallGlass.clone();
+  backWallGlass.position.z = -GH_D / 2 + 0.03;
+  backWallGlass.renderOrder = 20;
+  greenhouseGroup.add(backWallGlass);
+  lowerGlassMeshes.push(backWallGlass);
+
+  const leftWallGlass = new THREE.Mesh(new THREE.PlaneGeometry(GH_D - 0.08, WALL_H - 0.04), glassMat);
+  leftWallGlass.rotation.y = Math.PI / 2;
+  leftWallGlass.position.set(-GH_W / 2 + 0.03, BASE_H + WALL_H / 2, 0);
+  leftWallGlass.renderOrder = 20;
+  greenhouseGroup.add(leftWallGlass);
+  lowerGlassMeshes.push(leftWallGlass);
+
+  const rightWallGlass = leftWallGlass.clone();
+  rightWallGlass.position.x = GH_W / 2 - 0.03;
+  rightWallGlass.renderOrder = 20;
+  greenhouseGroup.add(rightWallGlass);
+  lowerGlassMeshes.push(rightWallGlass);
+
+  // 本体手前の真鍮ラッチ受けピン
+  const latchPin = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.055, 12), brassMat);
+  latchPin.rotation.z = Math.PI / 2;
+  latchPin.position.set(0, ROOF_TOP_Y - 0.02, GH_D / 2 + 0.012);
+  greenhouseGroup.add(latchPin);
+
+  /* --------------------------------------------------------------------------
+     要素A: ヒンジ式切妻ガラスふた機構 (LidAssembly)
+     背面ヒンジ軸 (y = ROOF_TOP_Y, z = -GH_D/2 + 0.03) を中心に回転
+     -------------------------------------------------------------------------- */
+  const HINGE_Y = ROOF_TOP_Y;
+  const HINGE_Z = -GH_D / 2 + 0.03;
+  const lidPivot = new THREE.Group();
+  lidPivot.position.set(0, HINGE_Y, HINGE_Z);
+  greenhouseGroup.add(lidPivot);
+
+  // 背面真鍮ヒンジ2個
+  for (const hx of [-0.58, 0.58]) {
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.11, 14), brassMat);
+    barrel.rotation.z = Math.PI / 2;
+    barrel.position.set(hx, HINGE_Y, HINGE_Z - 0.01);
+    greenhouseGroup.add(barrel);
+  }
+
+  // 切妻屋根ローカル座標（ヒンジ基準：zLocal ∈ [0, GH_D - 0.06], 棟 zMid = (GH_D - 0.06)/2, yPeak = GABLE_H）
+  const spanZ = GH_D - 0.06;
+  const halfSpanZ = spanZ / 2;
+  const slopeLen = Math.hypot(halfSpanZ, GABLE_H);
+  const slopePitch = Math.atan2(GABLE_H, halfSpanZ);
+
+  const lidInteractiveMeshes = [];
+  const lidGlassMeshes = [];
+
+  // ふた下枠4辺
+  const lidBaseFront = new THREE.Mesh(new THREE.BoxGeometry(GH_W, 0.042, 0.05), frameBronzeWoodMat);
+  lidBaseFront.position.set(0, 0.021, spanZ);
+  lidBaseFront.castShadow = true;
+  lidPivot.add(lidBaseFront);
+  lidInteractiveMeshes.push(lidBaseFront);
+
+  const lidBaseBack = lidBaseFront.clone();
+  lidBaseBack.position.z = 0;
+  lidPivot.add(lidBaseBack);
+  lidInteractiveMeshes.push(lidBaseBack);
+
+  const lidBaseLeft = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.042, spanZ), frameBronzeWoodMat);
+  lidBaseLeft.position.set(-GH_W / 2 + 0.028, 0.021, halfSpanZ);
+  lidBaseLeft.castShadow = true;
+  lidPivot.add(lidBaseLeft);
+  lidInteractiveMeshes.push(lidBaseLeft);
+
+  const lidBaseRight = lidBaseLeft.clone();
+  lidBaseRight.position.x = GH_W / 2 - 0.028;
+  lidPivot.add(lidBaseRight);
+  lidInteractiveMeshes.push(lidBaseRight);
+
+  // 屋根の棟木（リッジビーム）
+  const ridgeBeam = new THREE.Mesh(new THREE.BoxGeometry(GH_W + 0.02, 0.052, 0.052), frameBronzeWoodMat);
+  ridgeBeam.position.set(0, GABLE_H + 0.015, halfSpanZ);
+  ridgeBeam.castShadow = true;
+  lidPivot.add(ridgeBeam);
+  lidInteractiveMeshes.push(ridgeBeam);
+
+  // 前後スロープの垂木（ラフター）とガラスパネル
+  for (const rx of [-GH_W / 2 + 0.028, -0.31, 0.31, GH_W / 2 - 0.028]) {
+    // 前スロープ垂木
+    const rafterF = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.038, slopeLen), frameBronzeWoodMat);
+    rafterF.position.set(rx, GABLE_H / 2 + 0.015, halfSpanZ + halfSpanZ / 2);
+    rafterF.rotation.x = slopePitch;
+    rafterF.castShadow = true;
+    lidPivot.add(rafterF);
+    lidInteractiveMeshes.push(rafterF);
+
+    // 後スロープ垂木
+    const rafterB = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.038, slopeLen), frameBronzeWoodMat);
+    rafterB.position.set(rx, GABLE_H / 2 + 0.015, halfSpanZ / 2);
+    rafterB.rotation.x = -slopePitch;
+    rafterB.castShadow = true;
+    lidPivot.add(rafterB);
+    lidInteractiveMeshes.push(rafterB);
+  }
+
+  // 前側傾斜ガラスパネル
+  const roofGlassFront = new THREE.Mesh(new THREE.PlaneGeometry(GH_W - 0.07, slopeLen - 0.02), glassMat);
+  roofGlassFront.position.set(0, GABLE_H / 2 + 0.015, halfSpanZ + halfSpanZ / 2);
+  roofGlassFront.rotation.x = -(Math.PI / 2 - slopePitch);
+  roofGlassFront.renderOrder = 20;
+  lidPivot.add(roofGlassFront);
+  lidInteractiveMeshes.push(roofGlassFront);
+  lidGlassMeshes.push(roofGlassFront);
+
+  // 後側傾斜ガラスパネル
+  const roofGlassBack = new THREE.Mesh(new THREE.PlaneGeometry(GH_W - 0.07, slopeLen - 0.02), glassMat);
+  roofGlassBack.position.set(0, GABLE_H / 2 + 0.015, halfSpanZ / 2);
+  roofGlassBack.rotation.x = Math.PI / 2 - slopePitch;
+  roofGlassBack.renderOrder = 20;
+  lidPivot.add(roofGlassBack);
+  lidInteractiveMeshes.push(roofGlassBack);
+  lidGlassMeshes.push(roofGlassBack);
+
+  // 左右の三角形妻壁ガラス（カスタムBufferGeometry）
+  function createGableTriangleGeo() {
+    const g = new THREE.BufferGeometry();
+    const verts = new Float32Array([
+      0, 0.02, 0.02,
+      0, 0.02, spanZ - 0.02,
+      0, GABLE_H + 0.01, halfSpanZ
+    ]);
+    g.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+    g.setIndex([0, 1, 2]);
+    g.computeVertexNormals();
+    return g;
+  }
+  const gableGeo = createGableTriangleGeo();
+  const gableLeft = new THREE.Mesh(gableGeo, glassMat);
+  gableLeft.position.x = -GH_W / 2 + 0.03;
+  gableLeft.renderOrder = 20;
+  lidPivot.add(gableLeft);
+  lidInteractiveMeshes.push(gableLeft);
+  lidGlassMeshes.push(gableLeft);
+
+  const gableRight = new THREE.Mesh(gableGeo, glassMat);
+  gableRight.position.x = GH_W / 2 - 0.03;
+  gableRight.renderOrder = 20;
+  lidPivot.add(gableRight);
+  lidInteractiveMeshes.push(gableRight);
+  lidGlassMeshes.push(gableRight);
+
+  // ふた手前の真鍮ハンドル（文字なしで「ここを掴んで引き下ろす」を動きと輝きで伝える）
+  const handleGroup = new THREE.Group();
+  handleGroup.position.set(0, 0.032, spanZ + 0.032);
+  lidPivot.add(handleGroup);
+
+  const handleArch = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.014, 12, 24, Math.PI), brassMat);
+  handleArch.rotation.x = Math.PI / 2;
+  handleArch.castShadow = true;
+  handleGroup.add(handleArch);
+  lidInteractiveMeshes.push(handleArch);
+
+  for (const sx of [-0.085, 0.085]) {
+    const mount = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.026, 12), brassMat);
+    mount.rotation.x = Math.PI / 2;
+    mount.position.set(sx, 0, -0.01);
+    handleGroup.add(mount);
+    lidInteractiveMeshes.push(mount);
+  }
+
+  // ハンドル用の見えない大きめグラブ判定ボックス（指・マウスで掴みやすくする）
+  const handleHitBox = new THREE.Mesh(
+    new THREE.BoxGeometry(0.56, 0.24, 0.24),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  handleHitBox.position.set(0, 0.04, spanZ + 0.04);
+  lidPivot.add(handleHitBox);
+  lidInteractiveMeshes.push(handleHitBox);
+
+  // 真鍮フックラッチ（密閉時にカチッと回転してロックする物理部品）
+  const latchHookPivot = new THREE.Group();
+  latchHookPivot.position.set(0.16, 0.01, spanZ + 0.028);
+  lidPivot.add(latchHookPivot);
+  const latchArm = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.075, 0.014), brassMat);
+  latchArm.position.y = -0.03;
+  latchHookPivot.add(latchArm);
+
+  // 満開到達時に展開してふたを支える真鍮つっかい棒（StayRodMesh）
+  const stayRodGroup = new THREE.Group();
+  stayRodGroup.position.set(GH_W / 2 - 0.045, ROOF_TOP_Y, 0.22);
+  stayRodGroup.visible = false;
+  greenhouseGroup.add(stayRodGroup);
+  const stayRodBar = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.78, 10), brassMat);
+  stayRodBar.position.set(0, 0.36, -0.10);
+  stayRodBar.rotation.x = -0.32;
+  stayRodBar.castShadow = true;
+  stayRodGroup.add(stayRodBar);
+
+  /* --------------------------------------------------------------------------
+     要素B: 霧ボリューム・曇りガラスベール・内側結露水滴48個 (MistSystem)
+     -------------------------------------------------------------------------- */
+  const mistGroup = new THREE.Group();
+  greenhouseGroup.add(mistGroup);
+
+  const mistPuffs = [];
+  const puffGeo = new THREE.IcosahedronGeometry(0.24, 2);
+  for (let i = 0; i < CONFIG.MIST_PUFF_COUNT; i++) {
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xf4f8f6,
+      roughness: 0.96,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false
+    });
+    const puff = new THREE.Mesh(puffGeo, mat);
+    const homeX = ((i % 7) / 6 - 0.5) * 1.42 + (Math.sin(i * 3.1) * 0.08);
+    const homeY = 0.42 + Math.floor(i / 7) * 0.19 + (i % 2) * 0.06;
+    const homeZ = ((i % 4) / 3 - 0.5) * 0.92;
+    puff.position.set(homeX, homeY, homeZ);
+    const baseScale = 0.75 + (i % 5) * 0.22;
+    puff.scale.set(baseScale * 1.25, baseScale * 0.82, baseScale * 1.1);
+    puff.renderOrder = 10;
+    mistGroup.add(puff);
+    mistPuffs.push({
+      mesh: puff,
+      mat,
+      homeX,
+      homeY,
+      homeZ,
+      baseScale,
+      phase: i * 0.73,
+      escapeY: 0,
+      escapeZ: 0,
+      repelX: 0,
+      repelZ: 0
+    });
+  }
+
+  // ガラス内側の曇りベール（密閉中に中の正確な姿を隠し、シルエットと花色のにじみだけを伝える）
+  const frostVeilMat = new THREE.MeshStandardMaterial({
+    map: frostTex,
+    color: 0xf1f7f5,
+    roughness: 0.95,
+    metalness: 0.0,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+
+  const wallVeilFront = new THREE.Mesh(new THREE.PlaneGeometry(GH_W - 0.11, WALL_H - 0.06), frostVeilMat);
+  wallVeilFront.position.set(0, BASE_H + WALL_H / 2, GH_D / 2 - 0.055);
+  wallVeilFront.renderOrder = 12;
+  greenhouseGroup.add(wallVeilFront);
+
+  const wallVeilBack = wallVeilFront.clone();
+  wallVeilBack.position.z = -GH_D / 2 + 0.055;
+  wallVeilBack.renderOrder = 12;
+  greenhouseGroup.add(wallVeilBack);
+
+  const wallVeilLeft = new THREE.Mesh(new THREE.PlaneGeometry(GH_D - 0.11, WALL_H - 0.06), frostVeilMat);
+  wallVeilLeft.rotation.y = Math.PI / 2;
+  wallVeilLeft.position.set(-GH_W / 2 + 0.055, BASE_H + WALL_H / 2, 0);
+  wallVeilLeft.renderOrder = 12;
+  greenhouseGroup.add(wallVeilLeft);
+
+  const wallVeilRight = wallVeilLeft.clone();
+  wallVeilRight.position.x = GH_W / 2 - 0.055;
+  wallVeilRight.renderOrder = 12;
+  greenhouseGroup.add(wallVeilRight);
+
+  const roofVeilMatFront = frostVeilMat.clone();
+  const roofVeilFront = new THREE.Mesh(new THREE.PlaneGeometry(GH_W - 0.10, slopeLen - 0.05), roofVeilMatFront);
+  roofVeilFront.position.set(0, GABLE_H / 2 - 0.005, halfSpanZ + halfSpanZ / 2 - 0.012);
+  roofVeilFront.rotation.x = -(Math.PI / 2 - slopePitch);
+  roofVeilFront.renderOrder = 12;
+  lidPivot.add(roofVeilFront);
+
+  const roofVeilBack = new THREE.Mesh(new THREE.PlaneGeometry(GH_W - 0.10, slopeLen - 0.05), frostVeilMat);
+  roofVeilBack.position.set(0, GABLE_H / 2 - 0.005, halfSpanZ / 2 + 0.012);
+  roofVeilBack.rotation.x = Math.PI / 2 - slopePitch;
+  roofVeilBack.renderOrder = 12;
+  lidPivot.add(roofVeilBack);
+
+  // 霧の奥で段階ごとに大きくなるシルエット核（気配だけを伝えて「もう育ったかも」という迷いを生む）
+  const silhouetteMat = new THREE.MeshStandardMaterial({
+    color: 0x26482f,
+    roughness: 0.95,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false
+  });
+  const silhouetteCore = new THREE.Mesh(new THREE.SphereGeometry(0.32, 16, 12), silhouetteMat);
+  silhouetteCore.position.set(0, BASE_H + 0.18, 0.04);
+  silhouetteCore.renderOrder = 9;
+  greenhouseGroup.add(silhouetteCore);
+
+  // ガラス内側の結露水滴48個（成長が1段進むたび滑り落ち、ガラスタップで弾ける）
+  const droplets = [];
+  const dropGeo = new THREE.SphereGeometry(0.016, 10, 8);
+  for (let i = 0; i < CONFIG.GLASS_DROPLET_COUNT; i++) {
+    const dMesh = new THREE.Mesh(dropGeo, dropletMat);
+    dMesh.scale.set(1.0, 0.55, 1.35);
+    dMesh.renderOrder = 22;
+    const u = ((i * 37) % 100) / 100 - 0.5;
+    const v = ((i * 53 + 17) % 100) / 100;
+    roofGlassFront.add(dMesh);
+    droplets.push({
+      mesh: dMesh,
+      u: u * (GH_W - 0.22),
+      v: (v - 0.5) * (slopeLen - 0.12),
+      slideSpeed: 0,
+      scatterVelX: 0,
+      scatterVelY: 0,
+      sizeFactor: 0.65 + (i % 4) * 0.22
+    });
+  }
+
+  /* --------------------------------------------------------------------------
+     要素C: 植物群落36株＋根株の苔土台＋休眠殻12個 (PlantColony)
+     -------------------------------------------------------------------------- */
+  const plantsGroup = new THREE.Group();
+  plantsGroup.position.y = BASE_H - 0.015;
+  greenhouseGroup.add(plantsGroup);
+
+  const leafGeo = createCurvedLeafGeometry(THREE, 0.165, 0.068, 0.036);
+  const petalGeo = createCuppedPetalGeometry(THREE, 0.125, 0.078, 0.030);
+  const heroPetalGeo = createCuppedPetalGeometry(THREE, 0.155, 0.092, 0.036);
+  const stemSegGeo = new THREE.CylinderGeometry(0.010, 0.015, 0.5, 8);
+  stemSegGeo.translate(0, 0.25, 0);
+
+  const stemMat = new THREE.MeshStandardMaterial({ color: 0x3f783b, roughness: 0.68, metalness: 0.02 });
+  const leafMat = new THREE.MeshStandardMaterial({
+    color: 0x4b8b42,
+    roughness: 0.56,
+    metalness: 0.03,
+    side: THREE.DoubleSide
+  });
+  const stamenMat = new THREE.MeshStandardMaterial({
+    color: 0xffcf4d,
+    emissive: 0x553600,
+    roughness: 0.45
+  });
+
+  // 華やかな太陽色パレット（無垢なる大輪の花畑用）と控えめな薄青紫パレット（寄り添う花畑用）
+  const radiantColors = [0xff7f66, 0xffb347, 0xffe27a, 0xff8da6, 0xfff3d1];
+  const huddledColors = [0x9bb2ff, 0xc3a6ff, 0xf2b8d8, 0xd9e4ff, 0xe8d5ff];
+
+  const plantSlots = [];
+  const interiorTapTargets = [soilMesh];
+
+  // フィロタキシス螺旋で36株を自然な密度で温室内に配置
+  const goldenAngle = 2.39996323;
+  for (let i = 0; i < CONFIG.TOTAL_PLANT_SLOTS; i++) {
+    const t = (i + 0.5) / CONFIG.TOTAL_PLANT_SLOTS;
+    const r = Math.sqrt(t);
+    const theta = i * goldenAngle;
+    const px = Math.cos(theta) * r * 0.76;
+    const pz = Math.sin(theta) * r * 0.48;
+    const isHero = i < CONFIG.HERO_PLANT_COUNT;
+
+    // 各株の出現段階（Stage 1: 0..5, Stage 2: 6..11, Stage 3..4: 12..17, Stage 5: 18..25, Stage 6: 26..35）
+    let unlockStage = 6;
+    if (i < 6) unlockStage = 1;
+    else if (i < 12) unlockStage = 2;
+    else if (i < 18) unlockStage = 3;
+    else if (i < 26) unlockStage = 5;
+
+    const rootGroup = new THREE.Group();
+    rootGroup.position.set(px, 0, pz);
+    plantsGroup.add(rootGroup);
+
+    // 一度根づいたら縮んでも土に残る苔の根株マウンド
+    const rootMound = new THREE.Mesh(new THREE.DodecahedronGeometry(0.068, 1), mossMat);
+    rootMound.scale.set(1.25, 0.45, 1.15);
+    rootMound.castShadow = true;
+    rootMound.receiveShadow = true;
+    rootMound.scale.setScalar(0.001);
+    rootGroup.add(rootMound);
+
+    // 2関節の立体茎（しょんぼり首を垂れる動き・寄り添う傾きを3D関節回転で表現）
+    const lowerJoint = new THREE.Group();
+    rootGroup.add(lowerJoint);
+
+    const lowerStem = new THREE.Mesh(stemSegGeo, stemMat);
+    lowerStem.castShadow = true;
+    lowerJoint.add(lowerStem);
+    interiorTapTargets.push(lowerStem);
+
+    const upperJoint = new THREE.Group();
+    upperJoint.position.y = 0.5;
+    lowerJoint.add(upperJoint);
+
+    const upperStem = new THREE.Mesh(stemSegGeo, stemMat);
+    upperStem.castShadow = true;
+    upperJoint.add(upperStem);
+    interiorTapTargets.push(upperStem);
+
+    // 立体葉4枚（丸まって縮こまる／伸びやかに開く）
+    const leaves = [];
+    for (let lf = 0; lf < 4; lf++) {
+      const leafPivot = new THREE.Group();
+      const parentJoint = lf < 2 ? lowerJoint : upperJoint;
+      leafPivot.position.y = lf % 2 === 0 ? 0.22 : 0.39;
+      leafPivot.rotation.y = theta + lf * (Math.PI / 2) + 0.4;
+      parentJoint.add(leafPivot);
+
+      const lMesh = new THREE.Mesh(leafGeo, leafMat);
+      lMesh.castShadow = true;
+      leafPivot.add(lMesh);
+      leaves.push({ pivot: leafPivot, mesh: lMesh, baseYaw: leafPivot.rotation.y });
+    }
+
+    // 花頭部（ガク＋6枚または12枚の立体カップ花弁＋花粉芯）
+    const flowerHead = new THREE.Group();
+    flowerHead.position.y = 0.5;
+    upperJoint.add(flowerHead);
+
+    const petalMat = new THREE.MeshStandardMaterial({
+      color: radiantColors[i % radiantColors.length],
+      roughness: 0.42,
+      metalness: 0.02,
+      side: THREE.DoubleSide
+    });
+
+    const petals = [];
+    const outerCount = 6;
+    for (let p = 0; p < outerCount; p++) {
+      const pPivot = new THREE.Group();
+      pPivot.rotation.y = (p / outerCount) * Math.PI * 2;
+      flowerHead.add(pPivot);
+      const pMesh = new THREE.Mesh(isHero ? heroPetalGeo : petalGeo, petalMat);
+      pMesh.castShadow = true;
+      pPivot.add(pMesh);
+      petals.push({ pivot: pPivot, mesh: pMesh, tier: 0 });
+      interiorTapTargets.push(pMesh);
+    }
+    if (isHero) {
+      for (let p = 0; p < outerCount; p++) {
+        const pPivot = new THREE.Group();
+        pPivot.rotation.y = ((p + 0.5) / outerCount) * Math.PI * 2;
+        flowerHead.add(pPivot);
+        const pMesh = new THREE.Mesh(petalGeo, petalMat);
+        pMesh.scale.setScalar(0.82);
+        pMesh.castShadow = true;
+        pPivot.add(pMesh);
+        petals.push({ pivot: pPivot, mesh: pMesh, tier: 1 });
+      }
+    }
+
+    const stamen = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8), stamenMat);
+    stamen.position.y = 0.015;
+    flowerHead.add(stamen);
+
+    // 寄り添いモード時の群落クラスタ中心（3つの小輪クラスタ）
+    const clusterCenters = [
+      { x: -0.38, z: 0.06 },
+      { x: 0.38, z: 0.08 },
+      { x: 0.0, z: -0.18 }
+    ];
+    const clusterTarget = clusterCenters[i % 3];
+
+    plantSlots.push({
+      index: i,
+      px,
+      pz,
+      isHero,
+      unlockStage,
+      rootGroup,
+      rootMound,
+      lowerJoint,
+      upperJoint,
+      leaves,
+      flowerHead,
+      petals,
+      petalMat,
+      radiantHex: radiantColors[i % radiantColors.length],
+      huddledHex: huddledColors[i % huddledColors.length],
+      clusterTarget,
+      curHeight: i < 6 ? 0.18 : 0.001,
+      curDroop: 0.0,
+      curLeafFold: 0.25,
+      curBudOpen: 0.0,
+      joyBounce: 0.0,
+      phase: i * 0.61
+    });
+  }
+
+  // 過干渉による休眠硬化破綻時に出現する「白い休眠殻メッシュ12個」（グロテスク表現ゼロ・静かで硬い冬芽）
+  const dormantShellMat = new THREE.MeshStandardMaterial({
+    color: 0xdbe0dc,
+    roughness: 0.52,
+    metalness: 0.08
+  });
+  const drySilverMossMat = new THREE.MeshStandardMaterial({
+    color: 0x8d968e,
+    roughness: 0.94,
+    metalness: 0.02
+  });
+  const dormantShells = [];
+  for (let i = 0; i < CONFIG.DORMANT_SHELL_COUNT; i++) {
+    const slot = plantSlots[i];
+    const shellGroup = new THREE.Group();
+    shellGroup.position.set(slot.px, 0.01, slot.pz);
+    shellGroup.scale.setScalar(0.001);
+    shellGroup.visible = false;
+    plantsGroup.add(shellGroup);
+
+    const dryBase = new THREE.Mesh(new THREE.DodecahedronGeometry(0.085, 1), drySilverMossMat);
+    dryBase.scale.set(1.3, 0.35, 1.2);
+    dryBase.receiveShadow = true;
+    shellGroup.add(dryBase);
+
+    // 重なり合う白い鱗片で閉じた冬芽殻
+    const coreBud = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.11, 8), dormantShellMat);
+    coreBud.position.y = 0.06;
+    coreBud.castShadow = true;
+    shellGroup.add(coreBud);
+
+    for (let sc = 0; sc < 5; sc++) {
+      const scaleLeaf = new THREE.Mesh(leafGeo, dormantShellMat);
+      scaleLeaf.scale.set(0.55, 0.65, 0.55);
+      scaleLeaf.rotation.y = (sc / 5) * Math.PI * 2;
+      scaleLeaf.rotation.x = -1.18;
+      scaleLeaf.position.y = 0.015;
+      shellGroup.add(scaleLeaf);
+      interiorTapTargets.push(scaleLeaf);
+    }
+    interiorTapTargets.push(coreBud);
+    dormantShells.push({ group: shellGroup, tremor: 0, phase: i * 0.9 });
+  }
+
+  /* --------------------------------------------------------------------------
+     要素D: 手前木枠の痕跡蓄積8組＋挟まり葉塊＋満開合図のこぼれ花びら＆世話エフェクト
+     -------------------------------------------------------------------------- */
+  const sillTracesGroup = new THREE.Group();
+  greenhouseGroup.add(sillTracesGroup);
+
+  const shriveledLeafMat = new THREE.MeshStandardMaterial({
+    color: 0x9b8453,
+    roughness: 0.78,
+    side: THREE.DoubleSide
+  });
+
+  const sillTraceSlots = [];
+  for (let i = 0; i < CONFIG.MAX_SILL_TRACES; i++) {
+    const slotGroup = new THREE.Group();
+    const tx = -0.74 + i * 0.212;
+    const tz = GH_D / 2 + 0.095 + (i % 2) * 0.024;
+    slotGroup.position.set(tx, BASE_H + 0.026, tz);
+    slotGroup.visible = false;
+    sillTracesGroup.add(slotGroup);
+
+    const sLeaf = new THREE.Mesh(leafGeo, shriveledLeafMat);
+    sLeaf.scale.set(0.75, 1.3, 0.68);
+    sLeaf.rotation.set(0.18, 0.6 + i * 0.55, 0.35);
+    sLeaf.castShadow = true;
+    slotGroup.add(sLeaf);
+
+    const dew = new THREE.Mesh(new THREE.SphereGeometry(0.018, 12, 10), dropletMat);
+    dew.scale.set(1.0, 0.72, 1.0);
+    dew.position.set(0.035, 0.006, 0.015);
+    slotGroup.add(dew);
+
+    sillTraceSlots.push({ group: slotGroup, targetPos: slotGroup.position.clone(), popScale: 0 });
+  }
+
+  // 8回目の過干渉でふたの溝に挟まり完全密閉を物理的に阻む小枝・枯れ葉塊メッシュ
+  const sillWedgeGroup = new THREE.Group();
+  sillWedgeGroup.position.set(-0.22, ROOF_TOP_Y + 0.005, GH_D / 2 - 0.02);
+  sillWedgeGroup.visible = false;
+  greenhouseGroup.add(sillWedgeGroup);
+
+  const wedgeTwig = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.012, 0.016, 0.22, 8),
+    new THREE.MeshStandardMaterial({ color: 0x6b533b, roughness: 0.88 })
+  );
+  wedgeTwig.rotation.set(0.25, 0.4, Math.PI / 2 - 0.15);
+  wedgeTwig.castShadow = true;
+  sillWedgeGroup.add(wedgeTwig);
+  for (let w = 0; w < 3; w++) {
+    const wl = new THREE.Mesh(leafGeo, shriveledLeafMat);
+    wl.scale.setScalar(0.7);
+    wl.rotation.set(0.3, w * 1.9, 0.4);
+    sillWedgeGroup.add(wl);
+  }
+
+  // 落下中の痕跡葉アニメーション配列・こぼれ花びら配列・世話水滴＆光線エフェクト
+  const fallingTraceLeaves = [];
+  const floatingPetals = [];
+  const careDroplets = [];
+
+  // 開放タップ時の一見「世話」に見える陽光ビームメッシュ
+  const sunbeamMat = new THREE.MeshBasicMaterial({
+    color: 0xfff2b2,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+  const sunbeamCone = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.28, 1.35, 18, 1, true), sunbeamMat);
+  sunbeamCone.position.set(0, 0.85, 0);
+  sunbeamCone.renderOrder = 14;
+  sunbeamCone.visible = false;
+  greenhouseGroup.add(sunbeamCone);
+  let sunbeamTimer = 0;
+
+  // 外気の陽光粒子56個（常に3D空間の空気感と遠近を際立たせる）
+  const ambientMotes = [];
+  const moteGeo = new THREE.IcosahedronGeometry(0.012, 0);
+  const moteMat = new THREE.MeshBasicMaterial({ color: 0xfff7dc, transparent: true, opacity: 0.55 });
+  for (let i = 0; i < CONFIG.AMBIENT_MOTE_COUNT; i++) {
+    const m = new THREE.Mesh(moteGeo, moteMat);
+    m.position.set(
+      (Math.random() - 0.5) * 3.8,
+      0.15 + Math.random() * 2.1,
+      (Math.random() - 0.5) * 2.8
+    );
+    worldGroup.add(m);
+    ambientMotes.push({
+      mesh: m,
+      baseY: m.position.y,
+      speed: 0.3 + Math.random() * 0.5,
+      phase: Math.random() * Math.PI * 2,
+      hopVel: 0
+    });
+  }
+
+  function spawnFallingTraceLeaf(originX, originZ, targetSlotIndex) {
+    const slot = sillTraceSlots[Math.min(CONFIG.MAX_SILL_TRACES - 1, targetSlotIndex)];
+    const mesh = new THREE.Mesh(leafGeo, shriveledLeafMat);
+    mesh.scale.setScalar(0.75);
+    mesh.position.set(originX, BASE_H + 0.38, originZ);
+    greenhouseGroup.add(mesh);
+    fallingTraceLeaves.push({
+      mesh,
+      start: mesh.position.clone(),
+      end: slot.targetPos.clone(),
+      t: 0,
+      slot
+    });
+  }
+
+  function spawnFloatingPetal(x, y, z, vx, vy, vz, hexColor) {
+    const mat = new THREE.MeshStandardMaterial({
+      color: hexColor,
+      roughness: 0.45,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.96
+    });
+    const mesh = new THREE.Mesh(petalGeo, mat);
+    mesh.scale.setScalar(0.55);
+    mesh.position.set(x, y, z);
+    mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+    worldGroup.add(mesh);
+    floatingPetals.push({
+      mesh,
+      mat,
+      vx,
+      vy,
+      vz,
+      spinX: (Math.random() - 0.5) * 4,
+      spinZ: (Math.random() - 0.5) * 4,
+      life: 0,
+      maxLife: 3.6 + Math.random() * 1.6
+    });
+  }
+
+  function spawnCareSplash(x, z) {
+    sunbeamCone.position.set(x, BASE_H + 0.62, z);
+    sunbeamCone.visible = true;
+    sunbeamTimer = 0.85;
+    for (let i = 0; i < 9; i++) {
+      const drop = new THREE.Mesh(dropGeo, dropletMat);
+      const ang = (i / 9) * Math.PI * 2;
+      drop.position.set(x + Math.cos(ang) * 0.05, BASE_H + 0.72 + (i % 3) * 0.08, z + Math.sin(ang) * 0.05);
+      greenhouseGroup.add(drop);
+      careDroplets.push({
+        mesh: drop,
+        vx: Math.cos(ang) * 0.16,
+        vy: -0.85 - Math.random() * 0.35,
+        vz: Math.sin(ang) * 0.16,
+        life: 0
+      });
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+     インタラクション制御（タップ＆ドラッグのみ：ふたドラッグ／3D視点ドラッグ／3D座標タップ）
+     -------------------------------------------------------------------------- */
+  const raycaster = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+  const allGlassMeshes = [...lowerGlassMeshes, ...lidGlassMeshes];
+
+  const pointerState = {
+    active: false,
+    pointerId: null,
+    mode: 'UNDETERMINED', // 'UNDETERMINED' | 'LID' | 'CAMERA'
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    lastY: 0,
+    totalMove: 0,
+    downTime: 0,
+    lidStartAngle: 0,
+    startedOnLid: false,
+    startedOnGreenhouse: false,
+    hasUserInteracted: false
+  };
+
+  let glassTeaseTimer = 0;
+  const glassTeasePoint = new THREE.Vector3();
+
+  function updateNDC(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (pointerState.active) return;
+    audio.unlock();
+    updateNDC(e.clientX, e.clientY);
+    raycaster.setFromCamera(ndc, camera);
+
+    const hitLid = raycaster.intersectObjects(lidInteractiveMeshes, false).length > 0;
+    const hitBody = raycaster.intersectObjects([...lowerGlassMeshes, ...interiorTapTargets, baseFront, frontSillMesh], false).length > 0;
+
+    pointerState.active = true;
+    pointerState.pointerId = e.pointerId;
+    pointerState.mode = 'UNDETERMINED';
+    pointerState.startX = e.clientX;
+    pointerState.startY = e.clientY;
+    pointerState.lastX = e.clientX;
+    pointerState.lastY = e.clientY;
+    pointerState.totalMove = 0;
+    pointerState.downTime = performance.now();
+    pointerState.lidStartAngle = coreState.lidAngle;
+    pointerState.startedOnLid = hitLid;
+    pointerState.startedOnGreenhouse = hitLid || hitBody;
+
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!pointerState.active || e.pointerId !== pointerState.pointerId) return;
+    const dx = e.clientX - pointerState.lastX;
+    const dy = e.clientY - pointerState.lastY;
+    const totalDx = e.clientX - pointerState.startX;
+    const totalDy = e.clientY - pointerState.startY;
+    pointerState.lastX = e.clientX;
+    pointerState.lastY = e.clientY;
+    pointerState.totalMove += Math.hypot(dx, dy);
+
+    if (pointerState.mode === 'UNDETERMINED' && Math.hypot(totalDx, totalDy) > 6) {
+      pointerState.hasUserInteracted = true;
+      if (
+        (pointerState.startedOnLid && Math.abs(totalDy) >= Math.abs(totalDx) * 0.55) ||
+        (pointerState.startedOnGreenhouse && Math.abs(totalDy) > Math.abs(totalDx) * 1.18)
+      ) {
+        pointerState.mode = 'LID';
+      } else {
+        pointerState.mode = 'CAMERA';
+      }
+    }
+
+    if (pointerState.mode === 'LID') {
+      // 画面高さに対する正規化ドラッグ量を直接状態遷移エンジンへ渡す
+      const dragRangePx = Math.min(window.innerHeight * 0.42, 270);
+      const dragNormY = Math.max(-1.15, Math.min(1.15, totalDy / dragRangePx));
+      const events = [{
+        type: 'LID_DRAG',
+        startAngle: pointerState.lidStartAngle,
+        dragNormY
+      }];
+      const notes = stepCoreSimulation(coreState, 0.0, events);
+      handleSimulationNotifications(notes);
+
+      // ふたドラッグ中も横移動成分に応じて実際に3Dカメラ視差が変化する
+      camCtrl.targetAzimuth = Math.max(-1.12, Math.min(1.12, camCtrl.targetAzimuth - dx * 0.0022));
+    } else if (pointerState.mode === 'CAMERA') {
+      // 3D透視投影カメラの方位角・仰角を直接ドラッグ回転（真の3D遠近変化）
+      camCtrl.targetAzimuth = Math.max(-1.28, Math.min(1.28, camCtrl.targetAzimuth - dx * 0.0065));
+      camCtrl.targetElevation = Math.max(0.18, Math.min(0.96, camCtrl.targetElevation + dy * 0.0052));
+    }
+  });
+
+  function finishPointer(e) {
+    if (!pointerState.active || e.pointerId !== pointerState.pointerId) return;
+    const elapsed = performance.now() - pointerState.downTime;
+
+    if (pointerState.totalMove <= 10 && elapsed < 480) {
+      // タップ操作：3Dレイキャスト座標と対象種別を取得して状態遷移エンジンで評価
+      pointerState.hasUserInteracted = true;
+      updateNDC(e.clientX, e.clientY);
+      raycaster.setFromCamera(ndc, camera);
+
+      const zone = classifyLidZone(coreState.lidAngle);
+      if (zone === 'LID_SEALED') {
+        const gHits = raycaster.intersectObjects(allGlassMeshes, false);
+        if (gHits.length > 0) {
+          const pt = gHits[0].point;
+          const notes = stepCoreSimulation(coreState, 0.0, [{
+            type: 'WORLD_TAP',
+            targetType: 'GLASS',
+            x: pt.x,
+            y: pt.y,
+            z: pt.z
+          }]);
+          handleSimulationNotifications(notes);
+        } else {
+          const tHits = raycaster.intersectObjects(tableInteractiveMeshes, false);
+          if (tHits.length > 0) {
+            const pt = tHits[0].point;
+            const notes = stepCoreSimulation(coreState, 0.0, [{
+              type: 'WORLD_TAP',
+              targetType: 'OUTSIDE',
+              x: pt.x,
+              y: pt.y,
+              z: pt.z
+            }]);
+            handleSimulationNotifications(notes);
+          }
+        }
+      } else {
+        const iHits = raycaster.intersectObjects(interiorTapTargets, false);
+        if (iHits.length > 0) {
+          const pt = iHits[0].point;
+          const notes = stepCoreSimulation(coreState, 0.0, [{
+            type: 'WORLD_TAP',
+            targetType: 'INTERIOR',
+            x: pt.x,
+            y: pt.y,
+            z: pt.z
+          }]);
+          handleSimulationNotifications(notes);
+        } else {
+          const tHits = raycaster.intersectObjects([...tableInteractiveMeshes, frontSillMesh], false);
+          const pt = tHits.length > 0 ? tHits[0].point : { x: 1.3, y: 0, z: 0.6 };
+          const notes = stepCoreSimulation(coreState, 0.0, [{
+            type: 'WORLD_TAP',
+            targetType: 'OUTSIDE',
+            x: pt.x,
+            y: pt.y,
+            z: pt.z
+          }]);
+          handleSimulationNotifications(notes);
+        }
+      }
+    } else if (pointerState.mode === 'LID') {
+      // ラッチ捕捉域（0.062rad未満）まで引き下ろした場合のみ真鍮フックに吸い込まれ密閉。
+      // 中間角度（半開き領域）で離した場合は摩擦ヒンジでその角度を保持（単一分岐への吸収を防止）。
+      if (coreState.lidAngle < 0.062 && coreState.lidMinAngle === 0) {
+        const notes = stepCoreSimulation(coreState, 0.0, [{ type: 'LID_SET_ANGLE', angle: 0.0 }]);
+        handleSimulationNotifications(notes);
+      }
+    }
+
+    pointerState.active = false;
+    pointerState.pointerId = null;
+    try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+  }
+
+  canvas.addEventListener('pointerup', finishPointer);
+  canvas.addEventListener('pointercancel', finishPointer);
+
+  /* --------------------------------------------------------------------------
+     状態遷移イベントから3D演出・物理部品への反映ハンドラ
+     -------------------------------------------------------------------------- */
+  function handleSimulationNotifications(notes) {
+    for (const n of notes) {
+      if (n.kind === 'LATCH_SEALED') {
+        audio.latchSeal();
+      } else if (n.kind === 'CLOSED_GLASS_TEASE') {
+        audio.glassTap();
+        glassTeasePoint.set(n.x, n.y, n.z);
+        glassTeaseTimer = 0.95;
+        // タップ位置周辺の結露水滴が弾けて滑り落ち、霧が一瞬だけ揺らぐ
+        const tmpWorld = new THREE.Vector3();
+        for (const d of droplets) {
+          d.mesh.getWorldPosition(tmpWorld);
+          const dist = tmpWorld.distanceTo(glassTeasePoint);
+          if (dist < 0.42) {
+            d.slideSpeed = 0.45 + (0.42 - dist) * 0.9;
+            d.scatterVelX = (tmpWorld.x - glassTeasePoint.x) * 0.35;
+          }
+        }
+        for (const p of mistPuffs) {
+          p.mesh.getWorldPosition(tmpWorld);
+          const dist = tmpWorld.distanceTo(glassTeasePoint);
+          if (dist < 0.68) {
+            const push = (0.68 - dist) * 0.55;
+            p.repelX += (tmpWorld.x - glassTeasePoint.x) * push;
+            p.repelZ += (tmpWorld.z - glassTeasePoint.z) * push;
+          }
+        }
+      } else if (n.kind === 'PREMATURE_PEEK_SHOCK') {
+        audio.recoilShrink();
+        // 霧が外へ噴き出す動き
+        for (const p of mistPuffs) {
+          p.escapeY = 0.45 + Math.random() * 0.5;
+          p.escapeZ = 0.2 + Math.random() * 0.35;
+        }
+      } else if (n.kind === 'OPEN_CARE_BACKFIRE') {
+        audio.recoilShrink();
+        spawnCareSplash(n.x, n.z);
+      } else if (n.kind === 'SILL_TRACE_ADDED') {
+        const idx = n.count - 1;
+        spawnFallingTraceLeaf(
+          coreState.lastRecoilOrigin.x,
+          coreState.lastRecoilOrigin.z,
+          idx
+        );
+      } else if (n.kind === 'PLANT_STAGE_ADVANCED') {
+        audio.growthDrop(n.stage);
+        // 成長が1段進むごとに数粒の水滴がガラス内側をすべり落ちる
+        for (let k = 0; k < 6; k++) {
+          const d = droplets[(n.stage * 7 + k * 5) % droplets.length];
+          d.slideSpeed = Math.max(d.slideSpeed, 0.32 + Math.random() * 0.25);
+        }
+      } else if (n.kind === 'FULL_BLOOM_MIST_SIGNAL') {
+        audio.fullBloomSignal();
+      } else if (n.kind === 'TERMINAL_REACHED') {
+        if (n.stateId === TERMINAL_STATES.RADIANT_MEADOW) {
+          audio.grandMeadowChord();
+          stayRodGroup.visible = true;
+          for (let i = 0; i < 36; i++) {
+            const c = radiantColors[i % radiantColors.length];
+            spawnFloatingPetal(
+              (Math.random() - 0.5) * 1.4,
+              BASE_H + 0.55 + Math.random() * 0.5,
+              (Math.random() - 0.5) * 0.9,
+              (Math.random() - 0.5) * 0.55,
+              0.45 + Math.random() * 0.65,
+              (Math.random() - 0.5) * 0.55,
+              c
+            );
+          }
+        } else if (n.stateId === TERMINAL_STATES.HUDDLED_GARDEN) {
+          audio.huddledChord();
+          stayRodGroup.visible = true;
+          for (let i = 0; i < 18; i++) {
+            const c = huddledColors[i % huddledColors.length];
+            spawnFloatingPetal(
+              (Math.random() - 0.5) * 1.1,
+              BASE_H + 0.42 + Math.random() * 0.3,
+              (Math.random() - 0.5) * 0.7,
+              (Math.random() - 0.5) * 0.3,
+              0.25 + Math.random() * 0.35,
+              (Math.random() - 0.5) * 0.3,
+              c
+            );
+          }
+        } else if (n.stateId === TERMINAL_STATES.OVERLOAD_DORMANCY) {
+          audio.dormantHollow();
+          sillWedgeGroup.visible = true;
+          for (const ds of dormantShells) {
+            ds.group.visible = true;
+            ds.tremor = 1.0;
+          }
+        }
+      } else if (n.kind === 'JOYFUL_PETAL_BURST') {
+        audio.growthDrop(6);
+        for (const slot of plantSlots) {
+          const d = Math.hypot(slot.px - n.x, slot.pz - n.z);
+          if (d < 0.65) slot.joyBounce = Math.max(slot.joyBounce, (0.65 - d) * 1.8);
+        }
+        for (let i = 0; i < 10; i++) {
+          spawnFloatingPetal(
+            n.x + (Math.random() - 0.5) * 0.25,
+            BASE_H + 0.75,
+            n.z + (Math.random() - 0.5) * 0.25,
+            (Math.random() - 0.5) * 0.5,
+            0.4 + Math.random() * 0.5,
+            (Math.random() - 0.5) * 0.5,
+            radiantColors[i % radiantColors.length]
+          );
+        }
+      } else if (n.kind === 'HUDDLED_CLUSTER_NOD') {
+        audio.growthDrop(4);
+        for (const slot of plantSlots) {
+          slot.joyBounce = 0.75; // 群落全体で寄り添うように波紋状に頷く
+        }
+      } else if (n.kind === 'DORMANT_SHELL_TREMOR') {
+        audio.dormantHollow();
+        for (const ds of dormantShells) {
+          ds.tremor = 0.9;
+        }
+      } else if (n.kind === 'OUTSIDE_DUST_TAP') {
+        for (const m of ambientMotes) {
+          const d = Math.hypot(m.mesh.position.x - n.x, m.mesh.position.z - n.z);
+          if (d < 0.85) m.hopVel = 0.45;
+        }
+      }
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+     毎フレームの3Dメッシュ更新ループ（文字なしで全状態・蓄積を視覚化）
+     -------------------------------------------------------------------------- */
+  let lastTime = performance.now();
+  let elapsedTotal = 0;
+  let rimPetalEmitTimer = 0;
+
+  const loaderEl = document.getElementById('loader');
+  if (loaderEl) {
+    loaderEl.classList.add('hidden');
+    setTimeout(() => loaderEl.remove(), 650);
+  }
+
+  const whiteMistColor = new THREE.Color(0xf2f7f5);
+  const radiantMistColor = new THREE.Color(0xffcfb8);
+  const huddledMistColor = new THREE.Color(0xd5ccff);
+  const tmpColor = new THREE.Color();
+
+  function animate(now) {
+    requestAnimationFrame(animate);
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+    elapsedTotal += dt;
+
+    // 1. コア状態遷移シミュレーション進行
+    const notes = stepCoreSimulation(coreState, dt, []);
+    if (notes.length > 0) handleSimulationNotifications(notes);
+
+    // 2. ふたメッシュ回転（未操作の最初だけ、真鍮ハンドルが「引き下ろせる」ことを微かな呼吸動作で示唆）
+    let affordanceNudge = 0;
+    if (!pointerState.hasUserInteracted && coreState.terminalStateId === TERMINAL_STATES.NONE) {
+      const cycle = elapsedTotal % 3.4;
+      if (cycle < 0.9) {
+        affordanceNudge = -Math.sin((cycle / 0.9) * Math.PI) * 0.065;
+      }
+    }
+    const visualLidAngle = Math.max(coreState.lidMinAngle, coreState.lidAngle + affordanceNudge);
+    lidPivot.rotation.x = -visualLidAngle;
+
+    // 真鍮ラッチフックのロック角度連動
+    const targetLatchRot = coreState.lidZone === 'LID_SEALED' ? 0.0 : 0.62;
+    latchHookPivot.rotation.z += (targetLatchRot - latchHookPivot.rotation.z) * Math.min(1, dt * 14);
+
+    // 3. 透視投影カメラの位置更新（ユーザー回転ドラッグ＋ふた開閉に連動した遠近シフト）
+    camCtrl.azimuth += (camCtrl.targetAzimuth - camCtrl.azimuth) * Math.min(1, dt * 8.5);
+    camCtrl.elevation += (camCtrl.targetElevation - camCtrl.elevation) * Math.min(1, dt * 8.5);
+
+    const openRatio = visualLidAngle / CONFIG.LID_MAX_ANGLE;
+    const targetDist = 4.08 - openRatio * 0.44; // 開けてのぞく時はカメラが自然に温室へ身を乗り出し、閉じると一歩引く
+    camCtrl.baseDist += (targetDist - camCtrl.baseDist) * Math.min(1, dt * 5.0);
+    const targetLookY = 0.78 - openRatio * 0.14;
+    camCtrl.lookY += (targetLookY - camCtrl.lookY) * Math.min(1, dt * 5.0);
+
+    const breathAz = Math.sin(elapsedTotal * 0.45) * 0.008;
+    const cosEl = Math.cos(camCtrl.elevation);
+    camera.position.set(
+      Math.sin(camCtrl.azimuth + breathAz) * cosEl * camCtrl.baseDist,
+      0.35 + Math.sin(camCtrl.elevation) * camCtrl.baseDist,
+      Math.cos(camCtrl.azimuth + breathAz) * cosEl * camCtrl.baseDist
+    );
+    camera.lookAt(0, camCtrl.lookY, 0.04);
+
+    // 4. 霧・曇りガラス・内部花明かり・結露水滴の更新
+    if (glassTeaseTimer > 0) glassTeaseTimer = Math.max(0, glassTeaseTimer - dt);
+    const teaseReveal = glassTeaseTimer > 0 ? Math.sin((glassTeaseTimer / 0.95) * Math.PI) * 0.38 : 0;
+
+    const targetTintColor =
+      coreState.interferenceCount >= CONFIG.HUDDLED_MIN_INTERFERENCE ? huddledMistColor : radiantMistColor;
+    tmpColor.copy(whiteMistColor).lerp(targetTintColor, coreState.mistBloomTint * 0.75);
+
+    frostVeilMat.color.copy(tmpColor);
+    frostVeilMat.opacity = Math.max(0, coreState.mistDensity * 0.86);
+    roofVeilMatFront.color.copy(tmpColor);
+    roofVeilMatFront.opacity = Math.max(0, coreState.mistDensity * 0.86 - teaseReveal);
+
+    // 霧の奥のシルエット核（段階に応じて膨らむ）
+    const stageNorm = coreState.growthStage / CONFIG.MAX_GROWTH_STAGE;
+    silhouetteCore.scale.set(
+      0.55 + stageNorm * 1.65,
+      0.35 + stageNorm * 1.35,
+      0.5 + stageNorm * 1.15
+    );
+    silhouetteCore.position.y = BASE_H + 0.14 + stageNorm * 0.34;
+    silhouetteMat.opacity = coreState.mistDensity * (0.16 + stageNorm * 0.32) * (1 - coreState.mistBloomTint * 0.35);
+
+    // 温室内部の花明かりライト
+    if (coreState.terminalStateId === TERMINAL_STATES.RADIANT_MEADOW) {
+      interiorBloomLight.color.setHex(0xffc987);
+      interiorBloomLight.intensity += (1.9 - interiorBloomLight.intensity) * dt * 4;
+    } else if (coreState.terminalStateId === TERMINAL_STATES.HUDDLED_GARDEN) {
+      interiorBloomLight.color.setHex(0xc4baff);
+      interiorBloomLight.intensity += (1.35 - interiorBloomLight.intensity) * dt * 4;
+    } else if (coreState.terminalStateId === TERMINAL_STATES.OVERLOAD_DORMANCY) {
+      interiorBloomLight.color.setHex(0x9fb0bd);
+      interiorBloomLight.intensity += (0.15 - interiorBloomLight.intensity) * dt * 4;
+    } else {
+      interiorBloomLight.color.copy(targetTintColor);
+      const targetGlow = coreState.mistBloomTint * 2.2 + (coreState.growthStage >= 4 ? 0.45 : 0.08);
+      interiorBloomLight.intensity += (targetGlow - interiorBloomLight.intensity) * dt * 4;
+    }
+
+    // 28個の立体霧パフ更新（密閉時は充満、半開き時は前隙間から横漏れ、全開時は上方へ散逸）
+    for (const p of mistPuffs) {
+      p.repelX *= Math.pow(0.08, dt);
+      p.repelZ *= Math.pow(0.08, dt);
+
+      if (coreState.lidZone === 'LID_SEALED') {
+        p.escapeY *= Math.pow(0.05, dt);
+        p.escapeZ *= Math.pow(0.05, dt);
+      } else if (coreState.lidZone === 'LID_AJAR_DRAFT') {
+        // 半開き時は手前の隙間から霧が外へ漏れ出て満ちない様子を視覚化
+        p.escapeZ = Math.min(0.42, p.escapeZ + dt * 0.35);
+        p.escapeY = Math.min(0.18, p.escapeY + dt * 0.12);
+      } else {
+        p.escapeY = Math.min(0.85, p.escapeY + dt * 0.75);
+      }
+
+      const swirlX = Math.sin(elapsedTotal * 0.7 + p.phase) * 0.055;
+      const swirlY = Math.cos(elapsedTotal * 0.55 + p.phase) * 0.035;
+      p.mesh.position.set(
+        p.homeX + swirlX + p.repelX,
+        p.homeY + swirlY + p.escapeY,
+        p.homeZ + p.escapeZ + p.repelZ
+      );
+      const s = p.baseScale * (0.45 + coreState.mistDensity * 0.78);
+      p.mesh.scale.set(s * 1.25, s * 0.82, s * 1.1);
+      p.mat.color.copy(tmpColor);
+      p.mat.opacity = coreState.mistDensity * 0.52;
+    }
+
+    // ガラス内側の結露水滴48個更新
+    const dropOpacity =
+      coreState.terminalStateId === TERMINAL_STATES.OVERLOAD_DORMANCY
+        ? 0.12
+        : 0.18 + coreState.mistDensity * 0.68;
+    dropletMat.opacity = dropOpacity;
+    for (const d of droplets) {
+      if (d.slideSpeed > 0.002) {
+        d.v -= d.slideSpeed * dt;
+        d.u += d.scatterVelX * dt;
+        d.slideSpeed *= Math.pow(0.18, dt);
+        d.scatterVelX *= Math.pow(0.1, dt);
+        if (d.v < -(slopeLen * 0.45)) {
+          d.v = slopeLen * 0.44;
+          d.slideSpeed = 0;
+        }
+      }
+      const swell = d.sizeFactor * (0.45 + coreState.mistDensity * 0.85);
+      d.mesh.position.set(d.u, d.v, -0.008);
+      d.mesh.scale.set(swell, swell * 1.35, swell * 0.55);
+    }
+
+    // 満開合図：密閉中にStage 6へ達すると、ふたの隙間から小さな花びらが外へこぼれ出る
+    if (coreState.rimPetalSignalActive) {
+      rimPetalEmitTimer += dt;
+      if (rimPetalEmitTimer >= 0.34) {
+        rimPetalEmitTimer = 0;
+        const palette =
+          coreState.interferenceCount >= CONFIG.HUDDLED_MIN_INTERFERENCE ? huddledColors : radiantColors;
+        const col = palette[Math.floor(Math.random() * palette.length)];
+        const seamX = (Math.random() - 0.5) * (GH_W - 0.25);
+        spawnFloatingPetal(
+          seamX,
+          ROOF_TOP_Y + 0.01,
+          GH_D / 2 + 0.03,
+          (Math.random() - 0.5) * 0.22,
+          0.05 + Math.random() * 0.12,
+          0.22 + Math.random() * 0.25,
+          col
+        );
+      }
+    }
+
+    // 5. 36本の立体植物群落と根株土台・休眠殻の更新
+    const isDormant = coreState.terminalStateId === TERMINAL_STATES.OVERLOAD_DORMANCY;
+    const isHuddled = coreState.terminalStateId === TERMINAL_STATES.HUDDLED_GARDEN;
+    const isRadiant = coreState.terminalStateId === TERMINAL_STATES.RADIANT_MEADOW;
+    const activeCount = CONFIG.STAGE_ACTIVE_COUNTS[coreState.growthStage];
+    const stageBaseH = CONFIG.STAGE_HEIGHTS[coreState.growthStage];
+
+    for (const slot of plantSlots) {
+      // 根づいた株の土台（途中で縮んでも土に残る）
+      const hasRoot = !isDormant && coreState.rootFoundationStage >= slot.unlockStage;
+      const targetRootScale = hasRoot ? 1.0 : 0.001;
+      const nextRoot = slot.rootMound.scale.x + (targetRootScale - slot.rootMound.scale.x) * Math.min(1, dt * 5);
+      slot.rootMound.scale.set(nextRoot * 1.25, nextRoot * 0.45, nextRoot * 1.15);
+
+      // 表示対象株の判定（排他的到達状態で構成自体が変化）
+      let slotActive = !isDormant && slot.index < activeCount;
+      if (isHuddled) {
+        // 寄り添う花畑では中央大輪ヒーロー株12本のうち先頭6本を非表示にし、周囲クラスタ30本のみで構成
+        slotActive = slot.index >= 6 && slot.index < 6 + CONFIG.HUDDLED_PLANT_COUNT;
+      }
+
+      let targetHeight = 0.001;
+      if (slotActive) {
+        if (isRadiant) {
+          targetHeight = slot.isHero ? 1.08 : 0.84 + (slot.index % 4) * 0.05;
+        } else if (isHuddled) {
+          targetHeight = 0.54 + (slot.index % 3) * 0.045;
+        } else {
+          const tierRatio = slot.isHero ? 1.0 : 0.84;
+          targetHeight = stageBaseH * tierRatio;
+        }
+      }
+
+      slot.curHeight += (targetHeight - slot.curHeight) * Math.min(1, dt * 4.8);
+      const vis = slot.curHeight > 0.015;
+      slot.lowerJoint.visible = vis;
+      if (!vis) continue;
+
+      slot.lowerJoint.scale.set(
+        0.72 + Math.min(0.45, slot.curHeight * 0.42),
+        slot.curHeight,
+        0.72 + Math.min(0.45, slot.curHeight * 0.42)
+      );
+
+      // 花弁カラーパレット切り替え（干渉履歴に応じた佇まい変化）
+      const useShyPalette = isHuddled || coreState.interferenceCount >= CONFIG.HUDDLED_MIN_INTERFERENCE;
+      slot.petalMat.color.setHex(useShyPalette ? slot.huddledHex : slot.radiantHex);
+
+      // 姿勢（しょんぼり首を垂れる／隙間風で震える／寄り添う／堂々と開く）
+      let targetDroop = 0.08;
+      let targetLeafFold = 0.22;
+      let shiver = 0.0;
+
+      if (coreState.postureState === 'RECOILING') {
+        targetDroop = 0.92;
+        targetLeafFold = 0.95;
+        shiver = Math.sin(elapsedTotal * 38 + slot.phase) * 0.08 * (coreState.recoilTimer / 1.25);
+      } else if (coreState.postureState === 'DRAFT_SHIVER') {
+        targetDroop = 0.36;
+        targetLeafFold = 0.52;
+        shiver = Math.sin(elapsedTotal * 22 + slot.phase) * 0.032;
+      } else if (coreState.postureState === 'IDLE_OPEN') {
+        targetDroop = 0.48;
+        targetLeafFold = 0.62;
+        shiver = Math.sin(elapsedTotal * 9 + slot.phase) * 0.015;
+      } else if (isRadiant) {
+        targetDroop = 0.04;
+        targetLeafFold = 0.08;
+      } else if (isHuddled) {
+        targetDroop = 0.24;
+        targetLeafFold = 0.34;
+      }
+
+      slot.curDroop += (targetDroop - slot.curDroop) * Math.min(1, dt * 6.5);
+      slot.curLeafFold += (targetLeafFold - slot.curLeafFold) * Math.min(1, dt * 6.5);
+
+      if (slot.joyBounce > 0.001) {
+        slot.joyBounce *= Math.pow(0.08, dt);
+      }
+      const joyWave = Math.sin(elapsedTotal * 12 + slot.phase) * slot.joyBounce * 0.22;
+      const gentleSway = Math.sin(elapsedTotal * 1.6 + slot.phase) * 0.035;
+
+      if (isHuddled) {
+        // クラスタ中心へ身を寄せ合う傾斜姿勢
+        const dx = slot.clusterTarget.x - slot.px;
+        const dz = slot.clusterTarget.z - slot.pz;
+        const yawToCluster = Math.atan2(dx, dz);
+        slot.lowerJoint.rotation.y = yawToCluster;
+        slot.lowerJoint.rotation.x = 0.38 + gentleSway + joyWave;
+        slot.lowerJoint.rotation.z = shiver;
+        slot.upperJoint.rotation.x = 0.18 + slot.curDroop * 0.4;
+      } else {
+        // 開放ケアタップ時はタップ座標から逃げる向きへ首を背ける
+        const awayX = slot.px - coreState.lastRecoilOrigin.x;
+        const awayZ = slot.pz - coreState.lastRecoilOrigin.z;
+        const awayYaw = Math.atan2(awayX, awayZ);
+        slot.lowerJoint.rotation.y =
+          coreState.postureState === 'RECOILING' ? awayYaw : slot.phase;
+        slot.lowerJoint.rotation.x = slot.curDroop * 0.38 + gentleSway + joyWave;
+        slot.lowerJoint.rotation.z = shiver;
+        slot.upperJoint.rotation.x = slot.curDroop * 0.72 + joyWave * 0.6;
+      }
+
+      // 葉の開閉角度（警戒時は茎へ丸まり、安心時は広がる）
+      for (const lf of slot.leaves) {
+        lf.mesh.rotation.x = -0.25 - (1 - slot.curLeafFold) * 0.72;
+        lf.mesh.scale.setScalar(0.55 + Math.min(0.55, slot.curHeight * 0.6));
+      }
+
+      // つぼみ〜開花の段階遷移（Stage 0..2: 非表示, Stage 3: 閉じたつぼみ, Stage 4: 半開, Stage 5..6: 開花）
+      let targetBudOpen = 0.0;
+      const showBud = coreState.growthStage >= 3 || isRadiant || isHuddled;
+      slot.flowerHead.visible = showBud;
+      if (showBud) {
+        if (isRadiant) targetBudOpen = 1.05;
+        else if (isHuddled) targetBudOpen = 0.68;
+        else if (coreState.growthStage === 3) targetBudOpen = 0.08;
+        else if (coreState.growthStage === 4) targetBudOpen = 0.58;
+        else if (coreState.growthStage === 5) targetBudOpen = 0.86;
+        else if (coreState.growthStage >= 6) targetBudOpen = 1.0;
+
+        // 縮こまり中は花弁も少し閉じる
+        targetBudOpen *= 1.0 - slot.curDroop * 0.35;
+        slot.curBudOpen += (targetBudOpen - slot.curBudOpen) * Math.min(1, dt * 5.2);
+
+        const headScale = (isRadiant && slot.isHero ? 1.18 : 0.92) / Math.max(0.55, slot.curHeight);
+        slot.flowerHead.scale.setScalar(Math.min(1.45, Math.max(0.55, headScale * 0.82)));
+
+        for (const p of slot.petals) {
+          if (isHuddled && p.tier === 1) {
+            p.mesh.visible = false;
+            continue;
+          }
+          p.mesh.visible = true;
+          // open=0 のとき上向きに閉じたつぼみ (-1.28 rad), open=1 のとき外へ大きく開く (-0.18 rad)
+          const tierOffset = p.tier === 1 ? -0.24 : 0.0;
+          p.mesh.rotation.x = -1.28 + slot.curBudOpen * 1.12 + tierOffset;
+        }
+      }
+    }
+
+    // 休眠硬化破綻時の白い休眠殻メッシュ更新
+    if (isDormant) {
+      for (const ds of dormantShells) {
+        const s = ds.group.scale.x + (1.0 - ds.group.scale.x) * Math.min(1, dt * 5.5);
+        ds.group.scale.setScalar(s);
+        if (ds.tremor > 0.001) {
+          ds.tremor *= Math.pow(0.04, dt);
+          ds.group.rotation.z = Math.sin(elapsedTotal * 45 + ds.phase) * ds.tremor * 0.11;
+        } else {
+          ds.group.rotation.z = 0;
+        }
+      }
+    }
+
+    // 6. 落下中の痕跡葉・手前木枠シル痕跡・舞う花びら・世話スプラッシュ更新
+    for (let i = fallingTraceLeaves.length - 1; i >= 0; i--) {
+      const f = fallingTraceLeaves[i];
+      f.t = Math.min(1, f.t + dt * 1.45);
+      const ease = 1 - Math.pow(1 - f.t, 2);
+      f.mesh.position.lerpVectors(f.start, f.end, ease);
+      f.mesh.position.y += Math.sin(f.t * Math.PI) * 0.22 + Math.sin(f.t * 10) * 0.02;
+      f.mesh.rotation.y += dt * 4.5;
+      f.mesh.rotation.z = Math.sin(f.t * 8) * 0.45;
+      if (f.t >= 1) {
+        greenhouseGroup.remove(f.mesh);
+        f.slot.group.visible = true;
+        f.slot.popScale = 0.2;
+        fallingTraceLeaves.splice(i, 1);
+      }
+    }
+
+    for (const st of sillTraceSlots) {
+      if (st.group.visible && st.popScale < 1.0) {
+        st.popScale = Math.min(1.0, st.popScale + dt * 4.5);
+        st.group.scale.setScalar(st.popScale);
+      }
+    }
+
+    for (let i = floatingPetals.length - 1; i >= 0; i--) {
+      const fp = floatingPetals[i];
+      fp.life += dt;
+      fp.vy -= dt * 0.22; // ふわりと重力落下
+      fp.mesh.position.x += (fp.vx + Math.sin(elapsedTotal * 2.4 + i) * 0.12) * dt;
+      fp.mesh.position.y += fp.vy * dt;
+      fp.mesh.position.z += fp.vz * dt;
+      fp.mesh.rotation.x += fp.spinX * dt;
+      fp.mesh.rotation.z += fp.spinZ * dt;
+
+      // 作業台天板の高さで着地して静かに消える
+      if (fp.mesh.position.y < 0.015) {
+        fp.mesh.position.y = 0.015;
+        fp.vy = 0;
+        fp.vx *= 0.85;
+        fp.vz *= 0.85;
+        fp.spinX *= 0.8;
+        fp.spinZ *= 0.8;
+      }
+      if (fp.life > fp.maxLife - 0.8) {
+        fp.mat.opacity = Math.max(0, (fp.maxLife - fp.life) / 0.8);
+      }
+      if (fp.life >= fp.maxLife) {
+        worldGroup.remove(fp.mesh);
+        fp.mat.dispose();
+        floatingPetals.splice(i, 1);
+      }
+    }
+
+    if (sunbeamTimer > 0) {
+      sunbeamTimer = Math.max(0, sunbeamTimer - dt);
+      sunbeamMat.opacity = Math.sin((sunbeamTimer / 0.85) * Math.PI) * 0.28;
+      if (sunbeamTimer === 0) sunbeamCone.visible = false;
+    }
+
+    for (let i = careDroplets.length - 1; i >= 0; i--) {
+      const cd = careDroplets[i];
+      cd.life += dt;
+      cd.mesh.position.x += cd.vx * dt;
+      cd.mesh.position.y += cd.vy * dt;
+      cd.mesh.position.z += cd.vz * dt;
+      if (cd.mesh.position.y <= BASE_H || cd.life > 0.8) {
+        greenhouseGroup.remove(cd.mesh);
+        careDroplets.splice(i, 1);
+      }
+    }
+
+    for (const m of ambientMotes) {
+      if (m.hopVel > 0.001) {
+        m.mesh.position.y += m.hopVel * dt * 2.5;
+        m.hopVel *= Math.pow(0.06, dt);
+      } else {
+        const targetY = m.baseY + Math.sin(elapsedTotal * m.speed + m.phase) * 0.14;
+        m.mesh.position.y += (targetY - m.mesh.position.y) * dt * 2.0;
+      }
+    }
+
+    renderer.render(scene, camera);
+  }
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  requestAnimationFrame(animate);
+}
+
+startApp();
+
+/* ============================================================================
+   【完了条件4 明記：3件の具体的入力値・発火条件式・到達状態ID・発生する構造変化】
+
+   1. ケース1（最小干渉／完全密閉待機からの開放）
+      - 具体的入力値:
+        ふた下方向ドラッグ `dragNormY = +0.95`（`lidAngle = 0.00 rad`）、密閉維持 `waitSec = 22.0`、
+        途中干渉 `interferenceCount = 0`（のぞき0回・開放タップ0回）、最後に上方向ドラッグ `openDragNormY = -0.90`（`lidAngle = 1.098 rad`）。
+      - 発火条件式:
+        `state.terminalStateId === 'NONE' && state.growthStage === 6 && state.lidAngle >= 0.85 && state.interferenceCount <= 2`
+      - 到達状態ID:
+        `'STATE_RADIANT_MEADOW'`（目標成立状態A：無垢なる大輪の花畑）
+      - 発生する構造変化:
+        ・表示要素の構成: 全36本の直立開花株（周囲花24本＋二段花冠の大輪ヒーロー花12本、最大高1.08m）が出現し、
+          真鍮つっかい棒メッシュ（`stayRodGroup`）が展開、36枚の祝祭花びらが舞い上がり、木枠の痕跡落ち葉は0〜2組にとどまる。
+        ・物理的／論理的ステータス: `canGenerateMist = false`, `canGrow = false`, `plantsShy = false`, `lidMinAngle = 0.92`（開放固定）。
+        ・次に実行可能な操作: 植物タップが警戒収縮ではなく「歓喜の揺れ＋花びら舞い散り（`JOYFUL_PETAL_BURST`）」へ切り替わる。
+
+   2. ケース2（範囲中央の干渉／複数回のぞき見と世話タップの後に我慢して待機）
+      - 具体的入力値:
+        満開前の途中開放ドラッグ2回（`dragNormY = -0.85`）＋開放中の内部タップ3回（座標 `(0.15,0.10), (-0.20,0.12), (0.05,-0.15)`）
+        により `interferenceCount = 5` を蓄積後、`dragNormY = +0.95` で密閉し `waitSec = 32.0`（警戒遅延 `1.8 + 5*0.75 = 5.55s` 経過＋6段階成長）待機、
+        最後に `openDragNormY = -0.90` で開放。
+      - 発火条件式:
+        `state.terminalStateId === 'NONE' && state.growthStage === 6 && state.lidAngle >= 0.85 && state.interferenceCount >= 3 && state.interferenceCount <= 7`
+      - 到達状態ID:
+        `'STATE_HUDDLED_GARDEN'`（目標成立状態B：身を寄せ合う控えめな花畑）
+      - 発生する構造変化:
+        ・表示要素の構成: 大輪ヒーロー花は非表示化され、背の低い（0.54〜0.63m）淡青紫・薄紅色の控えめな花30本が
+          3つのクラスタ中心へ向かって傾斜角0.38radで身を寄せ合う群生構成に変化し、手前木枠に5組の「しぼんだ小葉＋露メッシュ」が並ぶ。
+        ・物理的／論理的ステータス: `bloomArchetype = 'HUDDLED'`, `lidMinAngle = 0.88`（中開度つっかい棒固定）。
+        ・次に実行可能な操作: 花タップ時に花びら噴出ではなく「群落全体が連鎖して頷く波紋揺れ（`HUDDLED_CLUSTER_NOD`）」のみが実行可能になる。
+
+   3. ケース3（最大干渉・逆方向開放と過剰な世話タップによる過負荷破綻）
+      - 具体的入力値:
+        満開前に上方向ドラッグ `openDragNormY = -0.90` でふたを開放し、内部の植物・土へ開放タップを7回連続実行
+        （途中開放1回＋開放タップ7回＝ `interferenceCount = 8`、`growthStage < 6`）。
+      - 発火条件式:
+        `state.interferenceCount >= 8 && state.growthStage < 6 && state.terminalStateId === 'NONE'`
+      - 到達状態ID:
+        `'STATE_OVERLOAD_DORMANCY'`（目標不成立状態：過干渉による休眠硬化破綻・自動補正なし）
+      - 発生する構造変化:
+        ・表示要素の構成: 生育中の茎葉・花メッシュ36本がすべて退縮・非表示化され、乾いた銀灰色の苔と「固く閉じた白い休眠殻メッシュ12個（`dormantShells`）」に置換。
+          手前木枠には上限8組の落ち葉と水滴が溜まり、さらにふたの溝に小枝と枯れ葉塊メッシュ（`sillWedgeGroup`）が挟まって出現する。
+        ・物理的／論理的ステータス: `canGenerateMist = false`, `canGrow = false`, `sillWedgeJammed = true`, `lidMinAngle = 0.09`
+          （以後 `dragNormY = +1.0` で閉めようとしても `0.09 rad` の半開きで物理的に引っかかり密閉不能、時間経過による自動回復は一切発生しない）。
+        ・次に実行可能な操作: ふたの完全密閉ロックおよび水やり・光演出が不成立となり、休眠殻タップは乾いた微振動（`DORMANT_SHELL_TREMOR`）のみを返す。
+   ============================================================================ */
+</script>
+</body>
+</html>
