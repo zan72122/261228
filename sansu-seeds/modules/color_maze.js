@@ -26,7 +26,7 @@ window.SansuModules["color_maze"] = {
     ]
   },
 
-  mount: function (stage, ctx) {
+  mount: function mount(stage, ctx) {
     "use strict";
     const side = 4, goal = side * side - 1;
     const palette = [
@@ -42,7 +42,9 @@ window.SansuModules["color_maze"] = {
       if (i + side <= goal) list.push(i + side);
       return list;
     });
+    const demoKey = "sansu_color_maze_demo_v1", demoDuration = 3600;
     let starts = [], board, cells, current, answered, finished, timer;
+    let tutorial, history, guides, replay, demoMiss;
 
     // 色は固定で、違う色の隣同士は常に双方向に通れる。足あとは判定に使わない。
     function shortestPath(colors) {
@@ -69,7 +71,9 @@ window.SansuModules["color_maze"] = {
         // 乱数が偏り続けた場合も、6手の道を確保して同じ幅優先探索で検証する。
         if (attempt === 32) {
           [0, 1, 5, 6, 10, 14, 15].forEach((i, k) => { colors[i] = (start + k) % 3; });
+          colors[side] = start;
         }
+        if (!neighbors[0].some(i => colors[i] === start)) continue;
         const steps = shortestPath(colors);
         if (steps >= 5 && steps <= 7 && new Set(colors).size === 3) return colors;
       }
@@ -77,14 +81,15 @@ window.SansuModules["color_maze"] = {
 
     const styles = `
       <style>
-        .cm-cell { cursor: pointer; outline: none; }
-        .cm-cell:focus-visible .cm-hit { stroke: #6741b9; stroke-width: 4; }
-        .cm-press, .cm-disc, .cm-star, .cm-light, .cm-rays {
+        .cm-cell, .cm-replay { cursor: pointer; outline: none; }
+        .cm-cell:focus-visible .cm-hit, .cm-replay:focus-visible .cm-hit { stroke: #6741b9; stroke-width: 4; }
+        .cm-press, .cm-disc, .cm-star, .cm-light, .cm-rays, .cm-orb, .cm-cross,
+        .cm-sparks, .cm-next, .cm-pair, .cm-back {
           transform-box: fill-box;
           transform-origin: center;
         }
         .cm-press { pointer-events: none; }
-        .cm-cell:active .cm-press { transform: scale(.95); }
+        .cm-cell:active .cm-press, .cm-replay:active .cm-press { transform: scale(.95); }
         .cm-ring, .cm-mark, .cm-light, .cm-rays { opacity: 0; }
         .cm-visited .cm-mark, .cm-here .cm-ring { opacity: 1; }
         .cm-here .cm-mark { opacity: 0; }
@@ -93,6 +98,45 @@ window.SansuModules["color_maze"] = {
         .cm-won .cm-star { animation: cm-pop .86s ease-out both; }
         .cm-won .cm-light { animation: cm-glow .86s ease-out both; }
         .cm-won .cm-rays { animation: cm-flash .86s ease-out both; }
+        .cm-orb { animation: cm-flight ${demoDuration}ms ease-in-out both; }
+        .cm-demo-miss .cm-disc { animation: cm-shake .32s ease-in-out 1.15s; }
+        .cm-cross { animation: cm-block .92s ease-out 1.15s both; }
+        .cm-trail { animation: cm-fade 1.32s ease-in-out 2.18s both; }
+        .cm-sparks { animation: cm-flash 1.04s ease-out 2.48s both; }
+        .cm-next { animation: cm-pulse 1.65s ease-in-out infinite; }
+        .cm-pair { animation: cm-compare 1.1s ease-in-out both; }
+        .cm-back { animation: cm-beacon 1.1s ease-in-out infinite; }
+        .cm-arrow { animation: cm-fade 1.6s ease-in-out both; }
+        @keyframes cm-flight {
+          0% { transform: scale(.35); opacity: 0; }
+          12%, 18%, 55%, 61% { transform: none; opacity: 1; }
+          32%, 43% { transform: var(--cm-stop); }
+          80%, 88% { transform: var(--cm-go); opacity: 1; }
+          100% { transform: var(--cm-go) scale(.6); opacity: 0; }
+        }
+        @keyframes cm-block {
+          0%, 100% { transform: scale(.6); opacity: 0; }
+          18% { transform: scale(1.2); opacity: 1; }
+          34%, 75% { transform: scale(1); opacity: 1; }
+        }
+        @keyframes cm-fade {
+          0%, 100% { opacity: 0; }
+          12%, 68% { opacity: 1; }
+        }
+        @keyframes cm-pulse {
+          0% { transform: scale(.95); opacity: .35; }
+          35% { opacity: 1; }
+          100% { transform: scale(1.12); opacity: 0; }
+        }
+        @keyframes cm-compare {
+          0%, 100% { opacity: 0; }
+          16%, 62% { opacity: 1; transform: scale(1.08); }
+          39% { opacity: .4; transform: scale(.94); }
+        }
+        @keyframes cm-beacon {
+          0%, 100% { opacity: 1; }
+          50% { opacity: .3; transform: scale(1.06); }
+        }
         @keyframes cm-breathe {
           0%, 100% { transform: scale(1.04); }
           50% { transform: scale(1.105); }
@@ -182,9 +226,28 @@ window.SansuModules["color_maze"] = {
         <path d="M-19 -6 -7 -8 0 -22" fill="none" stroke="#fffde1" stroke-width="5" stroke-linecap="round"/>
       </g>`;
 
+    const replayButton = `
+      <g class="cm-replay" transform="translate(930 70)" role="button" tabindex="0" aria-label="おてほん">
+        <circle class="cm-hit" r="47" fill="transparent"/>
+        <g class="cm-press">
+          <circle cy="4" r="39" fill="#8b69d4"/>
+          <circle r="39" fill="white" stroke="#a38ae7" stroke-width="3"/>
+          <path d="M-10 -17 18 0 -10 17Z" fill="#7852c9" stroke="#7852c9" stroke-width="6" stroke-linejoin="round"/>
+        </g>
+      </g>`;
+
+    function position(index) {
+      return [275 + index % side * 150, 135 + Math.floor(index / side) * 150];
+    }
+
+    function direction(from, to) {
+      if (to === from + 1) return 0;
+      if (to === from - 1) return 180;
+      return to > from ? 90 : -90;
+    }
+
     function drawCell(color, index) {
-      const x = 275 + index % side * 150;
-      const y = 135 + Math.floor(index / side) * 150;
+      const [x, y] = position(index);
       const label = index === 0 ? "はた、" : index === goal ? "ほし、" : "";
       return `
         <g class="cm-cell" transform="translate(${x} ${y})" role="button" tabindex="0"
@@ -211,6 +274,117 @@ window.SansuModules["color_maze"] = {
         </g>`;
     }
 
+    function showGuides() {
+      // すぐ次の丸に進んでも、色比べの絵はフェードが終わるまで残す。
+      const targets = guides.querySelector(".cm-targets");
+      targets.replaceChildren();
+      if (finished) return;
+      const moves = neighbors[current].filter(i => board[i] !== board[current]);
+      const previous = history[history.length - 2];
+      if (tutorial) {
+        targets.innerHTML = moves.map(i => `
+          <g transform="translate(${position(i)})" fill="none">
+            <g class="cm-next">
+              <circle r="64" stroke="#fff9bb" stroke-width="11"/>
+              <circle r="64" stroke="url(#cm-gold)" stroke-width="7"/>
+            </g>
+          </g>`).join("");
+      }
+      if (moves.length === 1 && moves[0] === previous) {
+        const curve = "M36 -33 Q75 -86 114 -33 M91 -36 L114 -33 116 -56";
+        targets.insertAdjacentHTML("beforeend", `
+          <g transform="translate(${position(previous)})">
+            <circle class="cm-back" r="60" fill="none" stroke="white" stroke-width="7"/>
+          </g>
+          <g class="cm-arrow" transform="translate(${position(current)}) rotate(${direction(current, previous)})"
+             fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="${curve}" stroke="#6843b2" stroke-width="16"/>
+            <path d="${curve}" stroke="white" stroke-width="8"/>
+          </g>`);
+      }
+    }
+
+    function compareColors(next) {
+      guides.querySelector(".cm-pair")?.remove();
+      guides.insertAdjacentHTML("beforeend", `
+        <g class="cm-pair" stroke="white" stroke-width="4">
+          <circle cx="470" cy="34" r="23" fill="url(#cm-paint-${board[current]})"/>
+          <circle cx="530" cy="34" r="23" fill="url(#cm-paint-${board[next]})"/>
+        </g>`);
+    }
+
+    function hasSeenDemo() {
+      // 保存できない環境でも「もういちど」で作り直す mount 間で共有する。
+      if (mount.demoSeen) return true;
+      try { return localStorage.getItem(demoKey) !== null; }
+      catch { return false; }
+    }
+
+    function playDemo() {
+      if (demoMiss || finished) return;
+      if (replay) replay.setAttribute("display", "none");
+      cells.forEach(cell => cell.classList.remove("cm-miss"));
+      // 同色の隣があり、ゴールへ到達できるので、異色の隣は必ず最短経路の一歩目。
+      const blocked = neighbors[0].find(i => board[i] === board[0]);
+      const open = neighbors[0].find(i => board[i] !== board[0]);
+      const [sx, sy] = position(0), [bx, by] = position(blocked), [ox, oy] = position(open);
+      const cross = "M-21 -21 21 21 M-21 21 21 -21";
+      demoMiss = cells[blocked];
+      demoMiss.classList.add("cm-demo-miss");
+      guides.querySelector(".cm-pair")?.remove();
+      // デモ中に押して終了後に離した場合も、丸を押下先にしない。
+      guides.querySelector(".cm-targets").innerHTML = `
+        <rect width="1000" height="720" fill="transparent" pointer-events="all" cursor="pointer"/>
+        <g transform="translate(${bx} ${by})">
+          <g class="cm-cross" stroke-linecap="round">
+            <path d="${cross}" stroke="white" stroke-width="23"/>
+            <path d="${cross}" stroke="#59358c" stroke-width="13"/>
+          </g>
+        </g>
+        <g class="cm-trail" transform="translate(${sx} ${sy}) rotate(${direction(0, open)})" stroke-linecap="round">
+          <path d="M68 0H95" stroke="#fff79b" stroke-width="25" opacity=".6"/>
+          <path d="M68 0H95" stroke="#ffba19" stroke-width="15"/>
+          <path d="M68 0H95" stroke="#fff9b1" stroke-width="6"/>
+        </g>
+        <g transform="translate(${ox} ${oy})">
+          <g class="cm-sparks" fill="#fffbc1" stroke="#ffba19" stroke-width="3">
+            ${Array.from({ length: 8 }, (_, i) =>
+              `<use href="#cm-twinkle" transform="rotate(${i * 45 + 22.5}) translate(0 -72) scale(.8)"/>`).join("")}
+          </g>
+        </g>
+        <g transform="translate(${sx} ${sy})">
+          <g class="cm-orb" style="--cm-stop: translate(${(bx - sx) / 2}px, ${(by - sy) / 2}px);
+                                   --cm-go: translate(${ox - sx}px, ${oy - sy}px)">
+            <circle r="55" fill="url(#cm-halo)"/>
+            <circle r="25" fill="white" stroke="#ffcc32" stroke-width="4"/>
+          </g>
+        </g>`;
+      stage.addEventListener("touchstart", finishDemo, { capture: true, passive: false });
+      stage.addEventListener("click", finishDemo, true);
+      timer = setTimeout(finishDemo, demoDuration);
+    }
+
+    function clearPlayback() {
+      clearTimeout(timer);
+      stage.removeEventListener("touchstart", finishDemo, true);
+      stage.removeEventListener("click", finishDemo, true);
+      demoMiss?.classList.remove("cm-demo-miss");
+      demoMiss = null;
+    }
+
+    function finishDemo(event) {
+      // キャプチャ段階でスキップし、タッチ後の合成 click も抑止する。
+      if (event) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      clearPlayback();
+      try { localStorage.setItem(demoKey, "1"); }
+      catch { mount.demoSeen = true; }
+      replay?.removeAttribute("display");
+      showGuides();
+    }
+
     function record(correct) {
       if (answered) return;
       answered = true;
@@ -218,11 +392,14 @@ window.SansuModules["color_maze"] = {
     }
 
     function tap(next) {
-      if (finished || next === current) return;
+      if (demoMiss || finished || next === current) return;
       const cell = cells[next];
       const adjacent = neighbors[current].includes(next);
       if (!adjacent || board[current] === board[next]) {
-        if (adjacent) record(false);
+        if (adjacent) {
+          record(false);
+          if (tutorial) compareColors(next);
+        }
         cell.classList.remove("cm-miss");
         cell.getBoundingClientRect(); // 連続タップでも揺れを最初から再生する。
         cell.classList.add("cm-miss");
@@ -232,6 +409,10 @@ window.SansuModules["color_maze"] = {
       cells[current].classList.remove("cm-here");
       cells[current].removeAttribute("aria-current");
       cells[current].classList.add("cm-visited");
+      replay?.remove();
+      replay = null;
+      if (next === history[history.length - 2]) history.pop();
+      else history.push(next);
       current = next;
       cell.classList.remove("cm-miss");
       cell.classList.add("cm-here");
@@ -242,41 +423,57 @@ window.SansuModules["color_maze"] = {
         cell.classList.add("cm-won");
         timer = setTimeout(() => ctx.roundDone(), 920);
       }
+      showGuides();
+    }
+
+    function bindTap(element, action) {
+      element.addEventListener("click", action);
+      element.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          if (!event.repeat) action();
+        }
+      });
     }
 
     const background = stage.style.background;
     stage.style.background = "radial-gradient(ellipse at center, #f7efff, transparent 74%), linear-gradient(#c3b1fc, #ebd7ff)";
 
     function startRound(roundIndex) {
-      clearTimeout(timer);
+      clearPlayback();
       board = generate(roundIndex);
       current = 0;
+      history = [0];
+      tutorial = roundIndex === 0;
+      const canReplay = tutorial && hasSeenDemo();
       answered = finished = false;
       stage.innerHTML = styles + sky + `
         <path d="M275 135H725 M275 285H725 M275 435H725 M275 585H725
                  M275 135V585 M425 135V585 M575 135V585 M725 135V585"
               fill="none" stroke="#aa91dc" stroke-opacity=".59" stroke-width="8"/>
-        ${board.map(drawCell).join("")}`;
+        ${board.map(drawCell).join("")}
+        <g class="cm-guides" aria-hidden="true" pointer-events="none"><g class="cm-targets"></g></g>
+        ${canReplay ? replayButton : ""}`;
       cells = stage.querySelectorAll(".cm-cell");
       cells[0].classList.add("cm-here");
       cells[0].setAttribute("aria-current", "location");
-      cells.forEach((cell, i) => {
-        cell.addEventListener("click", () => tap(i));
-        cell.addEventListener("keydown", event => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            if (!event.repeat) tap(i);
-          }
-        });
+      cells.forEach((cell, i) => bindTap(cell, () => tap(i)));
+      guides = stage.querySelector(".cm-guides");
+      guides.addEventListener("animationend", event => {
+        if (event.target.matches(".cm-pair, .cm-arrow")) event.target.remove();
       });
+      replay = stage.querySelector(".cm-replay");
+      if (replay) bindTap(replay, playDemo);
+      if (tutorial && !canReplay) playDemo();
+      else showGuides();
     }
 
     function destroy() {
       finished = true;
-      clearTimeout(timer);
+      clearPlayback();
       stage.replaceChildren();
       stage.style.background = background;
-      cells = null;
+      cells = guides = replay = null;
     }
 
     return { startRound, destroy };
