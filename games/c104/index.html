@@ -1,0 +1,2714 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>🪢🐾</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    touch-action: none;
+    background: linear-gradient(180deg, #7ec8f8 0%, #cdeeff 60%, #e9f8d8 100%);
+  }
+  #canvas-wrap {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* 完全ノンバーバルHUD（文字ゼロ・図形と動きのみ） */
+  #hud-top {
+    position: fixed;
+    top: max(16px, env(safe-area-inset-top, 16px));
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 10px 20px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.42);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    box-shadow: 0 6px 24px rgba(32, 74, 96, 0.14);
+    pointer-events: none;
+    z-index: 10;
+  }
+  .stage-node {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+  }
+  .stage-circle {
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.55);
+    border: 2.5px solid rgba(60, 95, 115, 0.28);
+    transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.3s, border-color 0.3s, box-shadow 0.3s;
+  }
+  .stage-node.active .stage-circle {
+    background: #fff7c2;
+    border-color: #f59e0b;
+    box-shadow: 0 0 14px rgba(245, 158, 11, 0.65);
+    transform: scale(1.18);
+  }
+  .stage-node.done .stage-circle {
+    background: #6ee7b7;
+    border-color: #059669;
+  }
+  .stage-node.next-ready .stage-circle {
+    animation: pulseNext 0.75s infinite alternate ease-in-out;
+    border-color: #fbbf24;
+    background: #fef08a;
+  }
+  @keyframes pulseNext {
+    from { transform: scale(1.0); box-shadow: 0 0 6px rgba(251, 191, 36, 0.4); }
+    to { transform: scale(1.28); box-shadow: 0 0 20px rgba(251, 191, 36, 0.95); }
+  }
+  .pip-row {
+    display: flex;
+    gap: 3px;
+  }
+  .pip {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: rgba(50, 80, 95, 0.2);
+    transition: background 0.25s, transform 0.25s;
+  }
+  .pip.lit {
+    background: #f59e0b;
+    transform: scale(1.25);
+    box-shadow: 0 0 6px rgba(245, 158, 11, 0.8);
+  }
+
+  /* 蓄積カウンター（ノンバーバル：オーブと花の視覚充填バー） */
+  #hud-accum {
+    position: fixed;
+    top: max(16px, env(safe-area-inset-top, 16px));
+    right: max(20px, env(safe-area-inset-right, 20px));
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 14px;
+    border-radius: 20px;
+    background: rgba(255, 255, 255, 0.40);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    box-shadow: 0 6px 20px rgba(32, 74, 96, 0.12);
+    pointer-events: none;
+    z-index: 10;
+  }
+  .accum-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .accum-track {
+    width: 84px;
+    height: 9px;
+    border-radius: 99px;
+    background: rgba(40, 70, 85, 0.16);
+    overflow: hidden;
+  }
+  .accum-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 99px;
+    transition: width 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  #orb-fill {
+    background: linear-gradient(90deg, #fbbf24, #f59e0b);
+  }
+  #flower-fill {
+    background: linear-gradient(90deg, #f472b6, #fb7185);
+  }
+  #critter-fill {
+    background: linear-gradient(90deg, #34d399, #10b981);
+  }
+
+  /* 下部ノンバーバル速度ドラッグバー */
+  #speed-panel {
+    position: fixed;
+    bottom: max(18px, env(safe-area-inset-bottom, 18px));
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(560px, 78vw);
+    height: 66px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.50);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow: 0 10px 30px rgba(20, 55, 78, 0.18), inset 0 1px 2px rgba(255,255,255,0.8);
+    display: flex;
+    align-items: center;
+    padding: 0 22px;
+    gap: 16px;
+    z-index: 12;
+    transition: opacity 0.4s, transform 0.4s;
+  }
+  #speed-panel.locked {
+    opacity: 0.35;
+    pointer-events: none;
+  }
+  .wave-icon {
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    opacity: 0.82;
+  }
+  #speed-track {
+    position: relative;
+    flex: 1;
+    height: 22px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #60a5fa 0%, #34d399 45%, #fbbf24 72%, #f87171 100%);
+    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.18);
+  }
+  #opt-zone {
+    position: absolute;
+    top: -5px;
+    bottom: -5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.38);
+    border: 3px solid #ffffff;
+    box-shadow: 0 0 14px rgba(52, 211, 153, 0.85);
+    transition: left 0.35s ease, width 0.35s ease, border-color 0.3s;
+    pointer-events: none;
+  }
+  #next-zone {
+    position: absolute;
+    top: -7px;
+    bottom: -7px;
+    border-radius: 999px;
+    background: rgba(254, 240, 138, 0.55);
+    border: 3px dashed #f59e0b;
+    box-shadow: 0 0 18px rgba(251, 191, 36, 0.95);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.3s;
+  }
+  #next-zone.visible {
+    opacity: 1;
+    animation: zoneGlow 0.65s infinite alternate ease-in-out;
+  }
+  @keyframes zoneGlow {
+    from { transform: scaleY(0.96); }
+    to { transform: scaleY(1.14); }
+  }
+  #shift-arrow {
+    position: absolute;
+    top: -26px;
+    width: 28px;
+    height: 20px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.3s;
+  }
+  #shift-arrow.visible {
+    opacity: 1;
+    animation: slideLeftHint 0.8s infinite ease-in-out;
+  }
+  @keyframes slideLeftHint {
+    0%, 100% { transform: translateX(6px); }
+    50% { transform: translateX(-8px); }
+  }
+  #speed-knob {
+    position: absolute;
+    top: 50%;
+    width: 40px;
+    height: 40px;
+    margin-left: -20px;
+    margin-top: -20px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 4px 14px rgba(15, 40, 60, 0.32);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+  #pinwheel-svg {
+    width: 28px;
+    height: 28px;
+  }
+
+  /* ノンバーバル操作ヒント（文字なし波紋＆ドラッグ軌跡） */
+  #nonverbal-guide {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 9;
+    transition: opacity 0.5s;
+  }
+  #tap-ripple-hint {
+    position: absolute;
+    left: 50%;
+    top: 54%;
+    width: 82px;
+    height: 82px;
+    margin-left: -41px;
+    margin-top: -41px;
+    border-radius: 50%;
+    border: 4px solid rgba(255, 255, 255, 0.88);
+    box-shadow: 0 0 20px rgba(255, 240, 170, 0.8);
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  #tap-ripple-hint.ping {
+    animation: tapPing 0.55s ease-out;
+  }
+  @keyframes tapPing {
+    0% { opacity: 0.95; transform: scale(0.55); }
+    100% { opacity: 0; transform: scale(1.65); }
+  }
+
+  /* リトライ丸矢印ボタン（文字ゼロ） */
+  #retry-btn {
+    position: fixed;
+    right: max(28px, env(safe-area-inset-right, 28px));
+    bottom: max(24px, env(safe-area-inset-bottom, 24px));
+    width: 74px;
+    height: 74px;
+    border-radius: 50%;
+    border: none;
+    background: #ffffff;
+    box-shadow: 0 10px 30px rgba(20, 50, 75, 0.28);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    z-index: 20;
+    opacity: 0;
+    transform: scale(0.5);
+    pointer-events: none;
+    transition: opacity 0.45s ease, transform 0.45s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  #retry-btn.visible {
+    opacity: 1;
+    transform: scale(1);
+    pointer-events: auto;
+  }
+  #retry-btn:active {
+    transform: scale(0.90);
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="canvas-wrap"></div>
+
+<!-- 上部：5段階の巨大化シルエット丸インジケータ（文字ゼロ） -->
+<div id="hud-top">
+  <div class="stage-node active" data-idx="0">
+    <div class="stage-circle" style="width:14px;height:14px;"></div>
+    <div class="pip-row"><div class="pip"></div><div class="pip"></div><div class="pip"></div></div>
+  </div>
+  <div class="stage-node" data-idx="1">
+    <div class="stage-circle" style="width:19px;height:19px;"></div>
+    <div class="pip-row"><div class="pip"></div><div class="pip"></div><div class="pip"></div></div>
+  </div>
+  <div class="stage-node" data-idx="2">
+    <div class="stage-circle" style="width:25px;height:25px;"></div>
+    <div class="pip-row"><div class="pip"></div><div class="pip"></div><div class="pip"></div></div>
+  </div>
+  <div class="stage-node" data-idx="3">
+    <div class="stage-circle" style="width:32px;height:32px;"></div>
+    <div class="pip-row"><div class="pip"></div><div class="pip"></div><div class="pip"></div></div>
+  </div>
+  <div class="stage-node" data-idx="4">
+    <div class="stage-circle" style="width:42px;height:42px;"></div>
+    <div class="pip-row"><div class="pip"></div><div class="pip"></div><div class="pip"></div></div>
+  </div>
+</div>
+
+<!-- 右上：溜まるもの3種類の視覚バー（共鳴オーブ最大45個 / 弾み花最大60個 / 応援小動物最大24匹：文字ゼロ） -->
+<div id="hud-accum">
+  <div class="accum-row">
+    <svg width="16" height="16" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#fbbf24" stroke="#d97706" stroke-width="2"/></svg>
+    <div class="accum-track"><div id="orb-fill" class="accum-fill"></div></div>
+  </div>
+  <div class="accum-row">
+    <svg width="16" height="16" viewBox="0 0 24 24">
+      <circle cx="12" cy="7" r="4" fill="#f472b6"/><circle cx="17" cy="11" r="4" fill="#f472b6"/>
+      <circle cx="15" cy="17" r="4" fill="#f472b6"/><circle cx="9" cy="17" r="4" fill="#f472b6"/>
+      <circle cx="7" cy="11" r="4" fill="#f472b6"/><circle cx="12" cy="12" r="3.2" fill="#fde047"/>
+    </svg>
+    <div class="accum-track"><div id="flower-fill" class="accum-fill"></div></div>
+  </div>
+  <div class="accum-row">
+    <svg width="16" height="16" viewBox="0 0 24 24">
+      <ellipse cx="9" cy="7" rx="2.2" ry="5" fill="#34d399"/><ellipse cx="15" cy="7" rx="2.2" ry="5" fill="#34d399"/>
+      <circle cx="12" cy="14" r="6" fill="#10b981"/>
+    </svg>
+    <div class="accum-track"><div id="critter-fill" class="accum-fill"></div></div>
+  </div>
+</div>
+
+<!-- ノンバーバルタイミング波紋ヒント -->
+<div id="nonverbal-guide">
+  <div id="tap-ripple-hint"></div>
+</div>
+
+<!-- 下部：ドラッグ速度コントロール（左＝ゆったり大ジャンプ波、右＝小刻み高速波：文字ゼロ） -->
+<div id="speed-panel">
+  <svg class="wave-icon" viewBox="0 0 40 28" fill="none">
+    <path d="M2 20 Q 11 4, 20 20 T 38 20" stroke="#2563eb" stroke-width="3.5" stroke-linecap="round" fill="none"/>
+  </svg>
+  <div id="speed-track">
+    <div id="opt-zone"></div>
+    <div id="next-zone"></div>
+    <svg id="shift-arrow" viewBox="0 0 32 22" fill="none">
+      <path d="M28 11 H6 M13 4 L5 11 L13 18" stroke="#d97706" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div id="speed-knob">
+      <svg id="pinwheel-svg" viewBox="0 0 32 32">
+        <path d="M16 16 L16 3 A7 7 0 0 1 23 10 Z" fill="#f59e0b"/>
+        <path d="M16 16 L29 16 A7 7 0 0 1 22 23 Z" fill="#ef4444"/>
+        <path d="M16 16 L16 29 A7 7 0 0 1 9 22 Z" fill="#3b82f6"/>
+        <path d="M16 16 L3 16 A7 7 0 0 1 10 9 Z" fill="#10b981"/>
+        <circle cx="16" cy="16" r="3" fill="#334155"/>
+      </svg>
+    </div>
+  </div>
+  <svg class="wave-icon" viewBox="0 0 40 28" fill="none">
+    <path d="M2 18 Q 5 5, 8 18 T 14 18 T 20 18 T 26 18 T 32 18 T 38 18" stroke="#dc2626" stroke-width="3.2" stroke-linecap="round" fill="none"/>
+  </svg>
+</div>
+
+<!-- リトライボタン（丸矢印アイコンのみ・文字ゼロ） -->
+<button id="retry-btn" aria-label="retry">
+  <svg width="38" height="38" viewBox="0 0 24 24" fill="none">
+    <path d="M20 11A8.1 8.1 0 0 0 4.5 9M4 5v4h4" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+</button>
+
+<script type="module">
+import * as THREE from 'three';
+
+/* ============================================================================
+ * 1. 定数・物量数値指定・5段階定義・到達状態ID定義
+ * ============================================================================ */
+const OMEGA_MIN = 0.60;
+const OMEGA_MAX = 7.20;
+
+// 物量の数値指定（すべて実在3Dメッシュとして上限数まで正確に実装）
+const MAX_RESONANCE_ORBS = 45;     // 溜まるもの①：トーテム支柱に螺旋蓄積する共鳴オーブ（最大45個：3個×3跳×5段階）
+const MAX_BOUNCE_FLOWERS = 60;     // 溜まるもの②：着地で大地に咲いて弾む立体バウンスフラワー（最大60個：4個×15跳）
+const MAX_CHEER_CRITTERS = 24;     // 溜まるもの③：連続ジャンプ連鎖で集まる応援ギャラリー小動物（最大24匹）
+const MAX_ALUMNI_PARTNERS = 10;    // 広場〜大地に蓄積整列する歴代ジャンパー動物ペア（5組×2頭＝計10頭）
+
+// 排他的到達状態ID（完了条件2・4対応）
+export const REACHABLE_STATES = {
+  PLAYING_ACTIVE: 'STATE_PLAYING_ACTIVE',
+  STAGE_EXPANDED_PROGRESSION: 'STATE_STAGE_EXPANDED_PROGRESSION',       // 目標成立状態①：適正速度シフトによる巨大化＆空間拡張状態
+  GRAND_EARTH_BOUNCE_FINALE: 'STATE_GRAND_EARTH_BOUNCE_FINALE',         // 目標成立状態②：山サイズ相手のゆったり大ジャンプ完遂・大地ぽよん祝祭状態
+  SNAGGED_ROPE_TIMING: 'STATE_SNAGGED_ROPE_TIMING',                     // 目標不成立状態①：タイミング不一致による縄引っかかり停止（自動補正なし）
+  SNAGGED_SPEED_MISMATCH: 'STATE_SNAGGED_SPEED_MISMATCH'                // 目標不成立状態②：無理な回す速さによる足もつれ破綻・引っかかり停止（自動補正なし）
+};
+
+// 全5段階の動物ペア・空間スケール・適正速度帯
+const STAGES = [
+  {
+    index: 0,
+    id: 'chick',
+    height: 0.48,
+    partnerOffsetX: 1.15,
+    ropeSpan: 9.6,
+    ropeRadius: 0.055,
+    ropePeakY: 2.35,
+    ropeDepthZ: 2.2,
+    optMin: 4.50,
+    optMax: 6.70,
+    shiftTriggerMax: 6.70,
+    clearanceY: 0.16,
+    camPos: new THREE.Vector3(0, 3.25, 11.2),
+    camLook: new THREE.Vector3(0, 0.85, 0),
+    shadowExtent: 14,
+    earthBounceAmp: 0.04,
+    earthWaveRadius: 18,
+    alumniRadius: 8.0
+  },
+  {
+    index: 1,
+    id: 'shiba',
+    height: 1.18,
+    partnerOffsetX: 2.25,
+    ropeSpan: 18.8,
+    ropeRadius: 0.085,
+    ropePeakY: 4.2,
+    ropeDepthZ: 4.1,
+    optMin: 3.35,
+    optMax: 4.85,
+    shiftTriggerMax: 4.49,
+    clearanceY: 0.20,
+    camPos: new THREE.Vector3(0, 5.7, 20.8),
+    camLook: new THREE.Vector3(0, 1.45, 0),
+    shadowExtent: 24,
+    earthBounceAmp: 0.10,
+    earthWaveRadius: 32,
+    alumniRadius: 15.5
+  },
+  {
+    index: 2,
+    id: 'hippo',
+    height: 2.85,
+    partnerOffsetX: 4.9,
+    ropeSpan: 38.0,
+    ropeRadius: 0.15,
+    ropePeakY: 8.6,
+    ropeDepthZ: 8.0,
+    optMin: 2.40,
+    optMax: 3.70,
+    shiftTriggerMax: 3.34,
+    clearanceY: 0.24,
+    camPos: new THREE.Vector3(0, 11.0, 38.5),
+    camLook: new THREE.Vector3(0, 2.7, 0),
+    shadowExtent: 46,
+    earthBounceAmp: 0.28,
+    earthWaveRadius: 65,
+    alumniRadius: 29.0
+  },
+  {
+    index: 3,
+    id: 'elephant',
+    height: 7.60,
+    partnerOffsetX: 11.8,
+    ropeSpan: 86.0,
+    ropeRadius: 0.28,
+    ropePeakY: 19.5,
+    ropeDepthZ: 17.5,
+    optMin: 1.50,
+    optMax: 2.50,
+    shiftTriggerMax: 2.39,
+    clearanceY: 0.34,
+    camPos: new THREE.Vector3(0, 23.5, 79.0),
+    camLook: new THREE.Vector3(0, 6.2, 0),
+    shadowExtent: 96,
+    earthBounceAmp: 0.85,
+    earthWaveRadius: 145,
+    alumniRadius: 64.0
+  },
+  {
+    index: 4,
+    id: 'mountain_capybara',
+    height: 34.0,
+    partnerOffsetX: 31.5,
+    ropeSpan: 194.0,
+    ropeRadius: 0.54,
+    ropePeakY: 54.0,
+    ropeDepthZ: 44.0,
+    optMin: 0.75,
+    optMax: 1.65,
+    shiftTriggerMax: 1.49,
+    clearanceY: 0.58,
+    camPos: new THREE.Vector3(0, 56.0, 174.0),
+    camLook: new THREE.Vector3(0, 17.0, 0),
+    shadowExtent: 210,
+    earthBounceAmp: 3.30,
+    earthWaveRadius: 340,
+    alumniRadius: 132.0
+  }
+];
+
+/* ============================================================================
+ * 2. コア物理・状態遷移評価エンジン（完了条件1・2・3・4を直接駆動する純粋評価関数群）
+ * ============================================================================ */
+
+// 回す速さ omega からジャンプの物理パラメータ（跳び方）を算出
+export function computeJumpKinematics(omega, stageIdx) {
+  const clampedOmega = THREE.MathUtils.clamp(omega, OMEGA_MIN, OMEGA_MAX);
+  const stage = STAGES[stageIdx];
+  // 速ければ小刻みな連続跳び（短い滞空・低めの鋭い跳躍）、遅ければゆったり大ジャンプ（長い滞空・高い放物線）
+  let gaitMode = 'RHYTHM_BOUNCE';
+  if (clampedOmega >= 4.2) {
+    gaitMode = 'RAPID_HOP';
+  } else if (clampedOmega <= 2.15) {
+    gaitMode = 'GRAND_LEAP';
+  }
+
+  // 滞空時間は回転周期 2π/omega の約 44%〜54%（連打でもゆったりでも気持ちよく着地できる物理比率）
+  const period = (Math.PI * 2) / clampedOmega;
+  const airTime = THREE.MathUtils.clamp(period * 0.46, 0.34, 2.45);
+  // 主人公のジャンプ高度（1.0mの体のまま縄の太さ＋余裕分をしっかり跳ぶ）
+  const playerPeakHeight = Math.max(stage.clearanceY * 2.5, 0.55 + (2.6 / clampedOmega) * 0.58);
+  // 相棒動物のジャンプ高度（体格とゆったり度に比例、山サイズ相手は大ジャンプ！）
+  const partnerPeakHeight = Math.max(stage.clearanceY * 2.6, stage.height * (0.18 + (1.6 / clampedOmega) * 0.16));
+
+  // y(t) = v0*t - 0.5*g*t^2 で t = airTime/2 に peakHeight となる v0, g
+  const halfT = airTime * 0.5;
+  const playerGravity = (2 * playerPeakHeight) / (halfT * halfT);
+  const playerV0 = playerGravity * halfT;
+  const partnerGravity = (2 * partnerPeakHeight) / (halfT * halfT);
+  const partnerV0 = partnerGravity * halfT;
+
+  return {
+    gaitMode,
+    airTime,
+    playerPeakHeight,
+    partnerPeakHeight,
+    playerGravity,
+    playerV0,
+    partnerGravity,
+    partnerV0
+  };
+}
+
+/**
+ * 状態伝播＆分岐評価エンジン（ゲームループ本体および検証アサーションの双方が直接使用するコア評価式）
+ * 連鎖伝播:
+ *   要素A(Rope: omega, passEvent, tapLeadTime)
+ *     -> 要素B(PartnerPair: jumperY判定, gaitMode, stumbleCount, harmonyCharge)
+ *     -> 要素C(WorldField/Totem: totemReady発火, 空間拡張 or 大地ぽよんフィナーレ or 引っかかり破綻固定)
+ */
+export function evaluateInteractionTransition(snapshot, input) {
+  const stage = STAGES[snapshot.stageIndex];
+  const nextStage = STAGES[snapshot.stageIndex + 1] || null;
+  const omega = THREE.MathUtils.clamp(input.dragOmega, OMEGA_MIN, OMEGA_MAX);
+
+  // タップ入力タイミングから縄最下点通過時の実物理高度 jumperY を算出
+  let jumperY = snapshot.currentJumperY ?? 0;
+  let kinematics = computeJumpKinematics(omega, snapshot.stageIndex);
+
+  if (typeof input.tapExecuted === 'boolean') {
+    if (!input.tapExecuted) {
+      jumperY = 0.0;
+    } else {
+      const t = Math.max(0, input.tapLeadTime ?? (kinematics.airTime * 0.5));
+      jumperY = t < kinematics.airTime
+        ? Math.max(0, kinematics.playerV0 * t - 0.5 * kinematics.playerGravity * t * t)
+        : 0.0;
+    }
+  }
+
+  const result = {
+    evaluatedOmega: omega,
+    evaluatedJumperY: jumperY,
+    requiredClearance: stage.clearanceY,
+    gaitMode: kinematics.gaitMode,
+    reachedStateId: REACHABLE_STATES.PLAYING_ACTIVE,
+    nextStageIndex: snapshot.stageIndex,
+    harmonyCharge: snapshot.harmonyCharge,
+    stumbleCount: snapshot.stumbleCount,
+    totemReady: snapshot.totemReady,
+    ropeLocked: false,
+    snagType: null,
+    partnerPhysicalState: 'ACTIVE_JUMPING',
+    allowedNextActions: ['TAP_JUMP', 'DRAG_SPEED'],
+    spawnedOrbs: 0,
+    spawnedFlowers: 0,
+    spawnedCritters: 0,
+    triggerEarthWaveAmp: 0,
+    rainbowArchVisible: snapshot.rainbowArchVisible || false
+  };
+
+  // 【条件分岐1】縄最下点通過時のクリアランス不足 → タイミング不一致による縄引っかかり停止（目標不成立状態①）
+  if (input.atBottomPass && jumperY < stage.clearanceY) {
+    result.reachedStateId = REACHABLE_STATES.SNAGGED_ROPE_TIMING;
+    result.ropeLocked = true;
+    result.snagType = 'ANKLE_PIN_SNAG';
+    result.partnerPhysicalState = 'FROZEN_STARTLED';
+    result.allowedNextActions = ['TAP_RETRY_ONLY'];
+    return result;
+  }
+
+  // 縄最下点をクリアした場合の速度適合評価（要素A -> 要素Bへの伝播）
+  if (input.atBottomPass && jumperY >= stage.clearanceY) {
+    const isOptimal = (omega >= stage.optMin && omega <= stage.optMax);
+    const isExtremeMismatch = (omega > stage.optMax * 1.35 || omega < stage.optMin * 0.68);
+
+    // 【条件分岐2】無理な回す速さ（極端逸脱または足もつれ蓄積限界） → 足もつれ破綻・引っかかり停止（目標不成立状態②）
+    if (!isOptimal && (isExtremeMismatch || snapshot.stumbleCount + 1 >= 2)) {
+      result.reachedStateId = REACHABLE_STATES.SNAGGED_SPEED_MISMATCH;
+      result.stumbleCount = snapshot.stumbleCount + 1;
+      result.ropeLocked = true;
+      result.snagType = 'DOUBLE_LEG_TANGLE';
+      result.partnerPhysicalState = 'TANGLED_FALL';
+      result.allowedNextActions = ['TAP_RETRY_ONLY'];
+      return result;
+    }
+
+    if (!isOptimal) {
+      // 1段階目の足もつれ予兆（グラグラ不均衡ステータスへ変化）
+      result.stumbleCount = snapshot.stumbleCount + 1;
+      result.partnerPhysicalState = 'STUMBLE_WOBBLE';
+      result.triggerEarthWaveAmp = stage.earthBounceAmp * 0.4;
+    } else {
+      // 適正速度ジャンプ成立！共鳴チャージ＆蓄積物生成（要素B -> 要素Cトーテム発火）
+      result.stumbleCount = 0;
+      result.harmonyCharge = snapshot.harmonyCharge + 1;
+      result.spawnedOrbs = 3;
+      result.spawnedFlowers = 4;
+      result.spawnedCritters = (snapshot.comboCount >= 1) ? 2 : 1;
+      result.triggerEarthWaveAmp = stage.earthBounceAmp;
+
+      if (result.harmonyCharge >= 3) {
+        result.totemReady = true;
+      }
+
+      // 最終段階（Stage 5：山サイズ相手）で3回以上のゆったり大ジャンプ達成 → フィナーレ成立状態②
+      if (snapshot.stageIndex === STAGES.length - 1 && result.harmonyCharge >= 3) {
+        result.reachedStateId = REACHABLE_STATES.GRAND_EARTH_BOUNCE_FINALE;
+        result.rainbowArchVisible = true;
+        result.partnerPhysicalState = 'JUBILANT_MOUNTAIN_BOUNCE';
+        result.allowedNextActions = ['TAP_JUMP', 'DRAG_SPEED', 'DRAG_ORBIT_CAMERA', 'TAP_RETRY'];
+        return result;
+      }
+    }
+  }
+
+  // 【条件分岐3】要素Cトーテムが拡張待機(totemReady)中に、次の相手の体格に見合う速度帯へドラッグ変速された場合 → 巨大化＆空間拡張状態（目標成立状態①）
+  const checkOmegaForShift = (typeof input.nextShiftOmega === 'number') ? input.nextShiftOmega : omega;
+  if (result.totemReady && nextStage) {
+    if (checkOmegaForShift >= nextStage.optMin && checkOmegaForShift <= nextStage.shiftTriggerMax) {
+      result.reachedStateId = REACHABLE_STATES.STAGE_EXPANDED_PROGRESSION;
+      result.nextStageIndex = snapshot.stageIndex + 1;
+      result.evaluatedOmega = checkOmegaForShift;
+      result.harmonyCharge = 0;
+      result.stumbleCount = 0;
+      result.totemReady = false;
+      result.partnerPhysicalState = 'GIANT_SWAP_ENTRANCE';
+      result.allowedNextActions = ['TAP_JUMP', 'DRAG_SPEED'];
+      return result;
+    }
+  }
+
+  return result;
+}
+
+/* ============================================================================
+ * 3. Web Audio プロシージャル効果音シンセサイザー（外部音声なし・コミカルで温かい音）
+ * ============================================================================ */
+class SoundEngine {
+  constructor() {
+    this.ctx = null;
+  }
+  unlock() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) this.ctx = new AudioCtx();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  }
+  playWhoosh(omega, stageIdx) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const dur = THREE.MathUtils.clamp(0.32 / (omega * 0.45), 0.08, 0.42);
+    const bufferSize = Math.floor(this.ctx.sampleRate * dur);
+    const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      const env = Math.sin((i / bufferSize) * Math.PI);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = buffer;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    const baseFreq = Math.max(110, 520 - stageIdx * 85 + omega * 55);
+    filter.frequency.setValueAtTime(baseFreq * 0.8, now);
+    filter.frequency.exponentialRampToValueAtTime(baseFreq * 1.35, now + dur * 0.6);
+    filter.Q.value = 2.4;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.09 + stageIdx * 0.02, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    noise.connect(filter).connect(gain).connect(this.ctx.destination);
+    noise.start(now);
+  }
+  playJump(omega, stageIdx) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = omega > 4.0 ? 'sine' : 'triangle';
+    const startF = Math.max(130, 310 - stageIdx * 34 + omega * 26);
+    const endF = startF * (omega > 4.0 ? 1.75 : 1.45);
+    const dur = omega > 4.0 ? 0.13 : 0.28;
+    osc.frequency.setValueAtTime(startF, now);
+    osc.frequency.exponentialRampToValueAtTime(endF, now + dur);
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + dur);
+  }
+  playHarmonyChime(combo) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const notes = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+    const freq = notes[combo % notes.length];
+    const now = this.ctx.currentTime;
+    [freq, freq * 1.5].forEach((f, i) => {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, now + i * 0.045);
+      gain.gain.setValueAtTime(0.11, now + i * 0.045);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.045 + 0.36);
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(now + i * 0.045);
+      osc.stop(now + i * 0.045 + 0.37);
+    });
+  }
+  playComicalBounce(stageIdx) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    if (stageIdx < 2) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    const base = stageIdx === 4 ? 68 : (stageIdx === 3 ? 98 : 135);
+    const dur = stageIdx === 4 ? 0.75 : 0.38;
+    // コミカルな「ぽよよ〜ん」ピッチベンド
+    osc.frequency.setValueAtTime(base * 1.3, now);
+    osc.frequency.exponentialRampToValueAtTime(base * 0.72, now + dur * 0.28);
+    osc.frequency.exponentialRampToValueAtTime(base * 1.45, now + dur * 0.62);
+    osc.frequency.exponentialRampToValueAtTime(base * 0.95, now + dur);
+
+    gain.gain.setValueAtTime(stageIdx === 4 ? 0.30 : 0.18, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + dur);
+  }
+  playStageExpand() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const chord = [392.0, 493.88, 587.33, 783.99];
+    chord.forEach((f, idx) => {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, now + idx * 0.06);
+      gain.gain.setValueAtTime(0.13, now + idx * 0.06);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.06 + 0.55);
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(now + idx * 0.06);
+      osc.stop(now + idx * 0.06 + 0.56);
+    });
+  }
+  playStumbleWarn() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    [240, 195].forEach((f, i) => {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(f, now + i * 0.08);
+      gain.gain.setValueAtTime(0.06, now + i * 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.08 + 0.10);
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(now + i * 0.08);
+      osc.stop(now + i * 0.08 + 0.11);
+    });
+  }
+  playSnagStop() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(92, now + 0.34);
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 650;
+    gain.gain.setValueAtTime(0.18, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    osc.connect(filter).connect(gain).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.38);
+  }
+}
+
+const sfx = new SoundEngine();
+
+/* ============================================================================
+ * 4. Three.js 真3Dシーン・PBRマテリアル・環境光・影・ACESトーンマッピング初期化
+ * ============================================================================ */
+const container = document.getElementById('canvas-wrap');
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9bd7fb);
+scene.fog = new THREE.FogExp2(0xc7ebff, 0.00135);
+
+// 透視投影カメラ（真3D、段階や操作で3D空間内を大きく移動し遠近がダイナミックに変化）
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.25, 1600);
+camera.position.copy(STAGES[0].camPos);
+camera.lookAt(STAGES[0].camLook);
+
+// PBR用プロシージャルIBL環境マップ生成
+function buildProceduralEnvironment() {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  const skyGeo = new THREE.SphereGeometry(60, 24, 16);
+  const skyMat = new THREE.MeshBasicMaterial({ color: 0xbbe6ff, side: THREE.BackSide });
+  envScene.add(new THREE.Mesh(skyGeo, skyMat));
+
+  const groundBounce = new THREE.Mesh(
+    new THREE.SphereGeometry(58, 24, 12, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5),
+    new THREE.MeshBasicMaterial({ color: 0x8bcf67, side: THREE.BackSide })
+  );
+  envScene.add(groundBounce);
+
+  const sunDisc = new THREE.Mesh(
+    new THREE.SphereGeometry(7, 16, 16),
+    new THREE.MeshBasicMaterial({ color: 0xfff8dc })
+  );
+  sunDisc.position.set(25, 38, 20);
+  envScene.add(sunDisc);
+
+  const envRT = pmrem.fromScene(envScene, 0.04);
+  scene.environment = envRT.texture;
+  pmrem.dispose();
+}
+buildProceduralEnvironment();
+
+// ライティング（環境光＋太陽光シャドウ）
+const hemiLight = new THREE.HemisphereLight(0xe3f5ff, 0x77b858, 0.92);
+scene.add(hemiLight);
+
+const dirLight = new THREE.DirectionalLight(0xfff4db, 2.15);
+dirLight.position.set(36, 72, 44);
+dirLight.castShadow = true;
+dirLight.shadow.mapSize.set(2048, 2048);
+dirLight.shadow.bias = -0.0004;
+dirLight.shadow.normalBias = 0.025;
+scene.add(dirLight);
+scene.add(dirLight.target);
+
+function updateShadowFrustum(extent) {
+  const sc = dirLight.shadow.camera;
+  sc.left = -extent;
+  sc.right = extent;
+  sc.top = extent;
+  sc.bottom = -extent;
+  sc.near = 1;
+  sc.far = extent * 4.8;
+  sc.updateProjectionMatrix();
+  dirLight.position.set(extent * 0.65, extent * 1.45, extent * 0.8);
+}
+updateShadowFrustum(STAGES[0].shadowExtent);
+
+// 共通PBRマテリアルヘルパー
+function pbr(color, roughness = 0.62, metalness = 0.04, extra = {}) {
+  return new THREE.MeshStandardMaterial({
+    color,
+    roughness,
+    metalness,
+    envMapIntensity: 0.75,
+    ...extra
+  });
+}
+
+/* ============================================================================
+ * 5. 弾性バウンス3D大地メッシュ＆周辺ジオラマ（木16本・家と風車12棟・丸山10峰・雲14個）
+ * ============================================================================ */
+const TERRAIN_RINGS = 50;
+const TERRAIN_SEGS = 64;
+const TERRAIN_MAX_R = 420;
+
+const earthWaves = []; // { amp, t, speed, waveLen, maxR }
+
+function getEarthWaveDisplacement(x, z) {
+  if (earthWaves.length === 0) return 0;
+  const r = Math.hypot(x, z);
+  let dy = 0;
+  for (let i = 0; i < earthWaves.length; i++) {
+    const w = earthWaves[i];
+    if (r > w.maxR) continue;
+    const falloff = 1 - r / w.maxR;
+    const phase = w.t * w.speed - r * (1 / w.waveLen);
+    if (phase > -0.5) {
+      dy += w.amp * Math.exp(-2.3 * w.t) * Math.sin(phase) * falloff * falloff;
+    }
+  }
+  return dy;
+}
+
+function createElasticTerrain() {
+  const positions = [];
+  const colors = [];
+  const indices = [];
+
+  // 中心頂点
+  positions.push(0, 0, 0);
+  const cCenter = new THREE.Color(0xead9be); // 広場の温かい石畳色
+  colors.push(cCenter.r, cCenter.g, cCenter.b);
+
+  const cStoneEdge = new THREE.Color(0xdcc6a3);
+  const cLawn = new THREE.Color(0x88d462);
+  const cMeadow = new THREE.Color(0x6ebf4b);
+  const cFarHill = new THREE.Color(0x95d96c);
+
+  for (let ir = 1; ir <= TERRAIN_RINGS; ir++) {
+    const norm = ir / TERRAIN_RINGS;
+    const radius = Math.pow(norm, 1.75) * TERRAIN_MAX_R;
+    // 外周ほど緩やかに隆起する盆地広場〜大地
+    const baseY = radius > 110 ? Math.pow((radius - 110) / 310, 1.8) * 14.0 : 0;
+
+    let col = new THREE.Color();
+    if (radius < 7.2) {
+      col.copy(cCenter).lerp(cStoneEdge, radius / 7.2);
+    } else if (radius < 26) {
+      col.copy(cLawn);
+    } else if (radius < 110) {
+      col.copy(cLawn).lerp(cMeadow, (radius - 26) / 84);
+    } else {
+      col.copy(cMeadow).lerp(cFarHill, Math.min(1, (radius - 110) / 260));
+    }
+
+    for (let is = 0; is < TERRAIN_SEGS; is++) {
+      const ang = (is / TERRAIN_SEGS) * Math.PI * 2;
+      const x = Math.cos(ang) * radius;
+      const z = Math.sin(ang) * radius;
+      positions.push(x, baseY, z);
+      colors.push(col.r, col.g, col.b);
+    }
+  }
+
+  // インデックス生成
+  for (let is = 0; is < TERRAIN_SEGS; is++) {
+    const next = (is + 1) % TERRAIN_SEGS;
+    indices.push(0, 1 + next, 1 + is);
+  }
+  for (let ir = 1; ir < TERRAIN_RINGS; ir++) {
+    const ringStart = 1 + (ir - 1) * TERRAIN_SEGS;
+    const nextRingStart = 1 + ir * TERRAIN_SEGS;
+    for (let is = 0; is < TERRAIN_SEGS; is++) {
+      const next = (is + 1) % TERRAIN_SEGS;
+      const a = ringStart + is;
+      const b = ringStart + next;
+      const c = nextRingStart + is;
+      const d = nextRingStart + next;
+      indices.push(a, b, c);
+      indices.push(b, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.88,
+    metalness: 0.02,
+    envMapIntensity: 0.55
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  mesh.userData.basePositions = new Float32Array(positions);
+  return mesh;
+}
+
+const terrainMesh = createElasticTerrain();
+scene.add(terrainMesh);
+
+// 広場の石畳装飾リング＆足元の縄通過ライン（タイミングが掴みやすい立体タイル）
+const plazaRing = new THREE.Mesh(
+  new THREE.RingGeometry(6.8, 7.35, 48),
+  pbr(0xf4ead5, 0.75)
+);
+plazaRing.rotation.x = -Math.PI / 2;
+plazaRing.position.y = 0.025;
+plazaRing.receiveShadow = true;
+scene.add(plazaRing);
+
+// 周囲の環境プロップ（大地の揺れで一緒にぽよんと弾む！）
+const bouncyProps = []; // { mesh, baseX, baseY, baseZ, phaseOffset, blades? }
+
+function populateWorldProps() {
+  const trunkMat = pbr(0x8d5a38, 0.8);
+  const leafMats = [pbr(0x4ade80, 0.65), pbr(0x22c55e, 0.68), pbr(0x86efac, 0.65)];
+  const roofMats = [pbr(0xf87171, 0.55), pbr(0xfb923c, 0.55), pbr(0x60a5fa, 0.55)];
+  const wallMat = pbr(0xfffbeb, 0.72);
+
+  // 街路樹・森の木：16本
+  for (let i = 0; i < 16; i++) {
+    const ang = (i / 16) * Math.PI * 2 + 0.18;
+    // 正面カメラ視線を遮らないよう手前中央付近だけ少し外へ逃がす
+    const inFront = Math.sin(ang) > 0.72 && Math.abs(Math.cos(ang)) < 0.45;
+    const dist = inFront ? (72 + (i % 3) * 18) : (24 + (i % 4) * 16);
+    const sc = 0.85 + (dist / 55) * 0.9;
+    const g = new THREE.Group();
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.28 * sc, 0.42 * sc, 2.2 * sc, 10), trunkMat);
+    trunk.position.y = 1.1 * sc;
+    trunk.castShadow = true;
+    g.add(trunk);
+
+    const crown = new THREE.Mesh(new THREE.SphereGeometry(1.45 * sc, 14, 12), leafMats[i % 3]);
+    crown.position.y = 2.7 * sc;
+    crown.scale.set(1, 1.15, 1);
+    crown.castShadow = true;
+    g.add(crown);
+
+    const bx = Math.cos(ang) * dist;
+    const bz = Math.sin(ang) * dist;
+    g.position.set(bx, 0, bz);
+    scene.add(g);
+    bouncyProps.push({ mesh: g, baseX: bx, baseY: 0, baseZ: bz, phaseOffset: i * 0.4 });
+  }
+
+  // 小さな家と風車：12棟
+  for (let i = 0; i < 12; i++) {
+    const ang = (i / 12) * Math.PI * 2 + 0.35;
+    if (Math.sin(ang) > 0.78 && Math.abs(Math.cos(ang)) < 0.42) continue;
+    const dist = 52 + (i % 3) * 26;
+    const sc = 1.4 + (i % 2) * 0.5;
+    const house = new THREE.Group();
+
+    const body = new THREE.Mesh(new THREE.BoxGeometry(2.4 * sc, 2.0 * sc, 2.2 * sc), wallMat);
+    body.position.y = 1.0 * sc;
+    body.castShadow = true;
+    house.add(body);
+
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(2.1 * sc, 1.5 * sc, 4), roofMats[i % 3]);
+    roof.position.y = 2.75 * sc;
+    roof.rotation.y = Math.PI * 0.25;
+    roof.castShadow = true;
+    house.add(roof);
+
+    let blades = null;
+    if (i % 3 === 0) {
+      blades = new THREE.Group();
+      blades.position.set(0, 2.1 * sc, 1.2 * sc);
+      for (let b = 0; b < 4; b++) {
+        const vane = new THREE.Mesh(new THREE.BoxGeometry(0.28 * sc, 1.6 * sc, 0.08 * sc), pbr(0xfef3c7, 0.5));
+        vane.position.y = 0.8 * sc;
+        const wrap = new THREE.Group();
+        wrap.rotation.z = (b * Math.PI) / 2;
+        wrap.add(vane);
+        blades.add(wrap);
+      }
+      house.add(blades);
+    }
+
+    const bx = Math.cos(ang) * dist;
+    const bz = Math.sin(ang) * dist;
+    house.position.set(bx, 0, bz);
+    house.lookAt(0, 0, 0);
+    scene.add(house);
+    bouncyProps.push({ mesh: house, baseX: bx, baseY: 0, baseZ: bz, phaseOffset: i * 0.6, blades });
+  }
+
+  // 遠くの丸くてコミカルな山々：10峰
+  const mtMats = [pbr(0x5ebc67, 0.85), pbr(0x4ca973, 0.85), pbr(0x74c67a, 0.85)];
+  const snowMat = pbr(0xffffff, 0.5);
+  for (let i = 0; i < 10; i++) {
+    const ang = -Math.PI * 0.95 + (i / 9) * Math.PI * 0.90; // 背景奥側にパノラマ配置
+    const dist = 215 + (i % 3) * 38;
+    const h = 36 + (i % 4) * 14;
+    const r = 28 + (i % 3) * 10;
+    const mt = new THREE.Group();
+    const cone = new THREE.Mesh(new THREE.SphereGeometry(r, 20, 16), mtMats[i % 3]);
+    cone.scale.set(1.15, h / r, 1.0);
+    cone.position.y = h * 0.35;
+    mt.add(cone);
+
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(r * 0.44, 16, 12), snowMat);
+    cap.scale.set(1.12, (h / r) * 0.45, 1.0);
+    cap.position.y = h * 0.92;
+    mt.add(cap);
+
+    const bx = Math.cos(ang) * dist;
+    const bz = Math.sin(ang) * dist;
+    mt.position.set(bx, 4, bz);
+    scene.add(mt);
+    bouncyProps.push({ mesh: mt, baseX: bx, baseY: 4, baseZ: bz, phaseOffset: i * 0.5 });
+  }
+
+  // 立体ぷかぷか雲：14個
+  const cloudMat = pbr(0xffffff, 0.45, 0.0);
+  for (let i = 0; i < 14; i++) {
+    const cg = new THREE.Group();
+    const sc = 2.5 + (i % 4) * 1.8;
+    [[-1.1, 0, 0, 0.8], [0, 0.35, 0, 1.1], [1.15, 0.05, 0, 0.85], [0.2, 0, 0.6, 0.75]].forEach(([ox, oy, oz, r]) => {
+      const puff = new THREE.Mesh(new THREE.SphereGeometry(r * sc, 12, 10), cloudMat);
+      puff.position.set(ox * sc, oy * sc, oz * sc);
+      cg.add(puff);
+    });
+    const ang = (i / 14) * Math.PI * 2;
+    const rad = 75 + (i % 3) * 55;
+    cg.position.set(Math.cos(ang) * rad, 34 + (i % 4) * 11, Math.sin(ang) * rad - 30);
+    scene.add(cg);
+    cg.userData = { baseAngle: ang, radius: rad, speed: 0.012 + (i % 3) * 0.004, baseY: cg.position.y };
+    clouds.push(cg);
+  }
+}
+const clouds = [];
+populateWorldProps();
+
+// Stage 5 フィナーレ用：空に架かる巨大な立体7色虹アーチメッシュ
+const rainbowArchGroup = new THREE.Group();
+const rainbowColors = [0xff595e, 0xff924c, 0xffca3a, 0x8ac926, 0x1982c4, 0x6a4c93];
+rainbowColors.forEach((hex, idx) => {
+  const arch = new THREE.Mesh(
+    new THREE.TorusGeometry(138 - idx * 4.2, 1.85, 12, 64, Math.PI),
+    pbr(hex, 0.35, 0.1, { emissive: hex, emissiveIntensity: 0.28 })
+  );
+  rainbowArchGroup.add(arch);
+});
+rainbowArchGroup.position.set(0, 2, -65);
+rainbowArchGroup.visible = false;
+scene.add(rainbowArchGroup);
+
+/* ============================================================================
+ * 6. キャラクター造形（1mのまま跳び続ける主人公 ＆ 回し手2体 ＆ 共鳴トーテム支柱2本）
+ * ============================================================================ */
+
+// 主人公（身長1.0m固定！山サイズの動物が隣に来てもこのサイズのまま同じ縄を跳ぶ不条理）
+function createHeroMesh() {
+  const root = new THREE.Group();
+
+  // 遠景でも主人公の位置が一目でわかる柔らかな足元ハイライトリング
+  const heroBeacon = new THREE.Mesh(
+    new THREE.RingGeometry(0.45, 0.68, 24),
+    new THREE.MeshBasicMaterial({ color: 0xfff08a, side: THREE.DoubleSide, transparent: true, opacity: 0.7 })
+  );
+  heroBeacon.rotation.x = -Math.PI / 2;
+  heroBeacon.position.y = 0.03;
+  root.add(heroBeacon);
+
+  const bodyGrp = new THREE.Group();
+  root.add(bodyGrp);
+
+  // 赤い長靴の左右の足
+  const bootMat = pbr(0xef4444, 0.45);
+  const leftLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.16, 6, 10), bootMat);
+  leftLeg.position.set(-0.12, 0.16, 0);
+  leftLeg.castShadow = true;
+  bodyGrp.add(leftLeg);
+
+  const rightLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.16, 6, 10), bootMat);
+  rightLeg.position.set(0.12, 0.16, 0);
+  rightLeg.castShadow = true;
+  bodyGrp.add(rightLeg);
+
+  // 黄色いレインコート胴体
+  const coat = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.48, 16), pbr(0xfacc15, 0.5));
+  coat.position.y = 0.46;
+  coat.castShadow = true;
+  bodyGrp.add(coat);
+
+  // 左右の腕
+  const armMat = pbr(0xfacc15, 0.5);
+  const leftArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.18, 6, 8), armMat);
+  leftArm.position.set(-0.27, 0.52, 0);
+  leftArm.rotation.z = 0.45;
+  bodyGrp.add(leftArm);
+
+  const rightArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.18, 6, 8), armMat);
+  rightArm.position.set(0.27, 0.52, 0);
+  rightArm.rotation.z = -0.45;
+  bodyGrp.add(rightArm);
+
+  // 丸い頭と瞳
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.21, 16, 14), pbr(0xffedd5, 0.6));
+  head.position.y = 0.80;
+  head.castShadow = true;
+  bodyGrp.add(head);
+
+  const eyeMat = pbr(0x1e293b, 0.25);
+  [-0.075, 0.075].forEach((ex) => {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 8), eyeMat);
+    eye.position.set(ex, 0.81, 0.185);
+    bodyGrp.add(eye);
+  });
+
+  // 赤いベレー帽＋白いポンポン
+  const beret = new THREE.Mesh(new THREE.SphereGeometry(0.225, 16, 12), pbr(0xdc2626, 0.55));
+  beret.scale.set(1.08, 0.52, 1.08);
+  beret.position.set(0, 0.94, -0.02);
+  beret.castShadow = true;
+  bodyGrp.add(beret);
+
+  const pom = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 10), pbr(0xffffff, 0.6));
+  pom.position.set(0, 1.03, -0.02);
+  bodyGrp.add(pom);
+
+  root.userData = { bodyGrp, leftLeg, rightLeg, leftArm, rightArm, heroBeacon };
+  return root;
+}
+
+const heroMesh = createHeroMesh();
+scene.add(heroMesh);
+
+// 長縄を回す森の木彫り回し手2体＋共鳴オーブが溜まるトーテム支柱2本
+function createTurnerAndTotem(side) {
+  const grp = new THREE.Group();
+
+  // 回し手キャラ
+  const turner = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 0.75, 8, 14), pbr(0x60a5fa, 0.55));
+  body.position.y = 0.82;
+  body.castShadow = true;
+  turner.add(body);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.38, 14, 12), pbr(0xfde68a, 0.58));
+  head.position.y = 1.62;
+  head.castShadow = true;
+  turner.add(head);
+
+  const hat = new THREE.Mesh(new THREE.ConeGeometry(0.44, 0.65, 14), pbr(0xd97706, 0.65));
+  hat.position.y = 2.15;
+  hat.castShadow = true;
+  turner.add(hat);
+
+  // 縄を握ってぐるぐる回す腕ピボット
+  const crankPivot = new THREE.Group();
+  crankPivot.position.set(-side * 0.25, 1.15, 0);
+  const crankArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.12, 0.55, 6, 10), pbr(0x3b82f6, 0.5));
+  crankArm.position.set(0, 0, 0.30);
+  crankArm.rotation.x = Math.PI / 2;
+  crankPivot.add(crankArm);
+  turner.add(crankPivot);
+  grp.add(turner);
+
+  // 共鳴トーテム支柱（オーブが螺旋蓄積し、3ジャンプ満タンで黄金発光する要素C）
+  const totem = new THREE.Group();
+  totem.position.set(side * 1.4, 0, -1.2);
+  const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.38, 2.8, 12), pbr(0x94a3b8, 0.6, 0.15));
+  pillar.position.y = 1.4;
+  pillar.castShadow = true;
+  totem.add(pillar);
+
+  const crystalMat = pbr(0xfbbf24, 0.25, 0.3, { emissive: 0xf59e0b, emissiveIntensity: 0.18 });
+  const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.52, 0), crystalMat);
+  crystal.position.y = 3.25;
+  crystal.castShadow = true;
+  totem.add(crystal);
+  grp.add(totem);
+
+  grp.userData = { side, turner, crankPivot, totem, crystal, crystalMat };
+  return grp;
+}
+
+const leftStation = createTurnerAndTotem(-1);
+const rightStation = createTurnerAndTotem(1);
+scene.add(leftStation);
+scene.add(rightStation);
+
+/* ============================================================================
+ * 7. 全5段階の動物モデルビルダー（ヒヨコ → 柴犬 → カバ → ゾウ → 山サイズ巨大カピバラ）
+ * ============================================================================ */
+function buildAnimalSingle(stageId) {
+  const root = new THREE.Group();
+  const bodyPivot = new THREE.Group(); // ジャンプ・傾き・足もつれ転倒用ピボット
+  root.add(bodyPivot);
+  const legs = [];
+  let extraAnimPart = null;
+
+  if (stageId === 'chick') {
+    // Stage 1: ヒヨコ (体高 約0.48m)
+    const yellowMat = pbr(0xfde047, 0.55);
+    const beakMat = pbr(0xf97316, 0.45);
+    const eyeMat = pbr(0x0f172a, 0.2);
+
+    [-0.08, 0.08].forEach((lx) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.11, 6), beakMat);
+      leg.position.set(lx, 0.055, 0);
+      bodyPivot.add(leg);
+      legs.push(leg);
+    });
+
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(0.19, 16, 14), yellowMat);
+    torso.position.y = 0.24;
+    torso.scale.set(1.05, 1.12, 1.1);
+    torso.castShadow = true;
+    bodyPivot.add(torso);
+
+    // 小さな羽
+    const wingGroup = new THREE.Group();
+    [-0.19, 0.19].forEach((wx, idx) => {
+      const wing = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), yellowMat);
+      wing.scale.set(0.45, 0.9, 1.2);
+      wing.position.set(wx, 0.25, 0);
+      wing.rotation.z = idx === 0 ? 0.35 : -0.35;
+      wingGroup.add(wing);
+    });
+    bodyPivot.add(wingGroup);
+    extraAnimPart = wingGroup;
+
+    const beak = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.11, 8), beakMat);
+    beak.rotation.x = Math.PI / 2;
+    beak.position.set(0, 0.27, 0.22);
+    bodyPivot.add(beak);
+
+    [-0.075, 0.075].forEach((ex) => {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 8), eyeMat);
+      eye.position.set(ex, 0.31, 0.175);
+      bodyPivot.add(eye);
+    });
+
+  } else if (stageId === 'shiba') {
+    // Stage 2: 柴犬 (体高 約1.18m)
+    const coatMat = pbr(0xd97724, 0.62);
+    const creamMat = pbr(0xfff7ed, 0.68);
+    const darkMat = pbr(0x1e293b, 0.25);
+
+    [[-0.2, 0.28], [0.2, 0.28], [-0.2, -0.26], [0.2, -0.26]].forEach(([lx, lz]) => {
+      const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.26, 6, 10), coatMat);
+      leg.position.set(lx, 0.20, lz);
+      leg.castShadow = true;
+      bodyPivot.add(leg);
+      legs.push(leg);
+    });
+
+    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.28, 0.52, 8, 14), coatMat);
+    torso.rotation.x = Math.PI / 2;
+    torso.position.set(0, 0.55, 0);
+    torso.castShadow = true;
+    bodyPivot.add(torso);
+
+    const chest = new THREE.Mesh(new THREE.SphereGeometry(0.25, 12, 10), creamMat);
+    chest.position.set(0, 0.52, 0.27);
+    bodyPivot.add(chest);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.27, 16, 14), coatMat);
+    head.position.set(0, 0.88, 0.34);
+    head.castShadow = true;
+    bodyPivot.add(head);
+
+    const snout = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.12, 6, 10), creamMat);
+    snout.rotation.x = Math.PI / 2;
+    snout.position.set(0, 0.83, 0.56);
+    bodyPivot.add(snout);
+
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), darkMat);
+    nose.position.set(0, 0.86, 0.65);
+    bodyPivot.add(nose);
+
+    [-0.14, 0.14].forEach((ex) => {
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.22, 6), coatMat);
+      ear.position.set(ex, 1.13, 0.32);
+      ear.rotation.z = ex < 0 ? 0.22 : -0.22;
+      bodyPivot.add(ear);
+    });
+
+    [-0.10, 0.10].forEach((ex) => {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 8), darkMat);
+      eye.position.set(ex, 0.92, 0.57);
+      bodyPivot.add(eye);
+    });
+
+    // くるんと巻いた尻尾
+    const tail = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.055, 8, 16, Math.PI * 1.45), coatMat);
+    tail.position.set(0, 0.78, -0.44);
+    tail.rotation.y = Math.PI / 2;
+    bodyPivot.add(tail);
+    extraAnimPart = tail;
+
+  } else if (stageId === 'hippo') {
+    // Stage 3: カバ (体高 約2.85m)
+    const hippoMat = pbr(0x9d8ec4, 0.58);
+    const muzzleMat = pbr(0xc4b5fd, 0.60);
+    const darkMat = pbr(0x1e293b, 0.25);
+
+    [[-0.58, 0.68], [0.58, 0.68], [-0.58, -0.68], [0.58, -0.68]].forEach(([lx, lz]) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.28, 0.78, 12), hippoMat);
+      leg.position.set(lx, 0.39, lz);
+      leg.castShadow = true;
+      bodyPivot.add(leg);
+      legs.push(leg);
+    });
+
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(1.12, 20, 16), hippoMat);
+    torso.scale.set(0.95, 0.88, 1.32);
+    torso.position.set(0, 1.42, 0);
+    torso.castShadow = true;
+    bodyPivot.add(torso);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.72, 16, 14), hippoMat);
+    head.position.set(0, 1.98, 1.15);
+    head.castShadow = true;
+    bodyPivot.add(head);
+
+    const snout = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.74, 0.92), muzzleMat);
+    snout.position.set(0, 1.82, 1.72);
+    snout.castShadow = true;
+    bodyPivot.add(snout);
+
+    [-0.26, 0.26].forEach((nx) => {
+      const nostril = new THREE.Mesh(new THREE.SphereGeometry(0.10, 8, 8), darkMat);
+      nostril.position.set(nx, 2.15, 2.08);
+      bodyPivot.add(nostril);
+    });
+
+    [-0.36, 0.36].forEach((ex) => {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 10), darkMat);
+      eye.position.set(ex, 2.30, 1.56);
+      bodyPivot.add(eye);
+
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 10), hippoMat);
+      ear.position.set(ex * 1.35, 2.62, 1.05);
+      bodyPivot.add(ear);
+    });
+
+  } else if (stageId === 'elephant') {
+    // Stage 4: アフリカゾウ (体高 約7.6m)
+    const eleMat = pbr(0x7c93a8, 0.65);
+    const ivoryMat = pbr(0xfefce8, 0.35);
+    const darkMat = pbr(0x0f172a, 0.22);
+
+    [[-1.4, 1.75], [1.4, 1.75], [-1.4, -1.75], [1.4, -1.75]].forEach(([lx, lz]) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.76, 2.8, 14), eleMat);
+      leg.position.set(lx, 1.4, lz);
+      leg.castShadow = true;
+      bodyPivot.add(leg);
+      legs.push(leg);
+    });
+
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(2.85, 22, 18), eleMat);
+    torso.scale.set(0.92, 0.96, 1.28);
+    torso.position.set(0, 4.35, 0);
+    torso.castShadow = true;
+    bodyPivot.add(torso);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(1.92, 18, 16), eleMat);
+    head.position.set(0, 5.65, 2.95);
+    head.castShadow = true;
+    bodyPivot.add(head);
+
+    // 大きな扇形の耳
+    [-2.1, 2.1].forEach((ex) => {
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(1.65, 14, 12), eleMat);
+      ear.scale.set(0.95, 1.22, 0.22);
+      ear.position.set(ex, 5.65, 2.55);
+      ear.rotation.y = ex < 0 ? -0.32 : 0.32;
+      ear.castShadow = true;
+      bodyPivot.add(ear);
+    });
+
+    // 振り上がる長い鼻ピボット
+    const trunkPivot = new THREE.Group();
+    trunkPivot.position.set(0, 5.15, 4.55);
+    const t1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.46, 1.5, 8, 12), eleMat);
+    t1.position.set(0, -0.85, 0.45);
+    t1.rotation.x = 0.45;
+    trunkPivot.add(t1);
+    const t2 = new THREE.Mesh(new THREE.CapsuleGeometry(0.34, 1.3, 8, 12), eleMat);
+    t2.position.set(0, -1.85, 1.25);
+    t2.rotation.x = 1.05;
+    trunkPivot.add(t2);
+    bodyPivot.add(trunkPivot);
+    extraAnimPart = trunkPivot;
+
+    // 丸みのある牙
+    [-0.85, 0.85].forEach((tx) => {
+      const tusk = new THREE.Mesh(new THREE.ConeGeometry(0.24, 1.65, 10), ivoryMat);
+      tusk.position.set(tx, 4.45, 4.65);
+      tusk.rotation.x = Math.PI * 0.62;
+      bodyPivot.add(tusk);
+    });
+
+    [-0.88, 0.88].forEach((ex) => {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.19, 10, 10), darkMat);
+      eye.position.set(ex, 5.95, 4.55);
+      bodyPivot.add(eye);
+    });
+
+  } else {
+    // Stage 5: 山ほど大きい「ヤマカピバラ」（体高 約34m！背中に小さな草原・木・赤い屋根の小屋が乗っている超巨大どうぶつ）
+    const capyMat = pbr(0xa86f42, 0.72);
+    const snoutMat = pbr(0x85532d, 0.74);
+    const darkMat = pbr(0x1e293b, 0.28);
+    const grassMat = pbr(0x65c454, 0.75);
+
+    [[-6.2, 7.8], [6.2, 7.8], [-6.2, -7.8], [6.2, -7.8]].forEach(([lx, lz]) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(2.8, 3.2, 10.5, 16), snoutMat);
+      leg.position.set(lx, 5.2, lz);
+      leg.castShadow = true;
+      bodyPivot.add(leg);
+      legs.push(leg);
+    });
+
+    // 山のように巨大な丸い胴体
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(13.2, 26, 20), capyMat);
+    torso.scale.set(0.96, 0.94, 1.34);
+    torso.position.set(0, 18.2, 0);
+    torso.castShadow = true;
+    torso.receiveShadow = true;
+    bodyPivot.add(torso);
+
+    // ほんわか癒やし系の巨大な頭部
+    const head = new THREE.Mesh(new THREE.BoxGeometry(12.2, 11.4, 14.8), capyMat);
+    head.position.set(0, 24.8, 14.5);
+    head.castShadow = true;
+    bodyPivot.add(head);
+
+    // 丸みを足す鼻先マズル
+    const muzzle = new THREE.Mesh(new THREE.SphereGeometry(6.4, 18, 14), snoutMat);
+    muzzle.scale.set(0.96, 0.88, 0.85);
+    muzzle.position.set(0, 23.6, 20.4);
+    muzzle.castShadow = true;
+    bodyPivot.add(muzzle);
+
+    // 穏やかな半目の瞳と丸い耳
+    [-4.6, 4.6].forEach((ex) => {
+      const eye = new THREE.Mesh(new THREE.CapsuleGeometry(0.45, 1.6, 6, 8), darkMat);
+      eye.rotation.z = Math.PI / 2;
+      eye.rotation.y = ex < 0 ? -0.35 : 0.35;
+      eye.position.set(ex, 27.2, 19.2);
+      bodyPivot.add(eye);
+
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(1.75, 12, 10), snoutMat);
+      ear.position.set(ex * 1.1, 30.8, 10.5);
+      bodyPivot.add(ear);
+    });
+
+    // 背中に乗った「小さな山の草原・3本の木・ミニチュア小屋」（山ほどの巨大さが文字なしで一目で伝わる！）
+    const hillTop = new THREE.Group();
+    hillTop.position.set(0, 29.8, -1.5);
+    const turf = new THREE.Mesh(new THREE.SphereGeometry(7.5, 18, 12), grassMat);
+    turf.scale.set(1.0, 0.25, 1.2);
+    hillTop.add(turf);
+
+    [[-2.8, 1.8], [2.6, -1.6], [-0.5, -3.4]].forEach(([tx, tz]) => {
+      const miniTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.38, 2.2, 8), snoutMat);
+      miniTrunk.position.set(tx, 1.8, tz);
+      hillTop.add(miniTrunk);
+      const miniCrown = new THREE.Mesh(new THREE.SphereGeometry(1.45, 10, 10), pbr(0x22c55e, 0.6));
+      miniCrown.position.set(tx, 3.3, tz);
+      hillTop.add(miniCrown);
+    });
+
+    const miniHut = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.8, 2.0), pbr(0xfffbeb, 0.6));
+    miniHut.position.set(1.8, 1.6, 2.2);
+    hillTop.add(miniHut);
+    const miniRoof = new THREE.Mesh(new THREE.ConeGeometry(1.9, 1.4, 4), pbr(0xef4444, 0.5));
+    miniRoof.position.set(1.8, 3.2, 2.2);
+    miniRoof.rotation.y = Math.PI * 0.25;
+    hillTop.add(miniRoof);
+
+    // 頭の上の巨大なみかん（コミカルなチャームポイント！）
+    const yuzu = new THREE.Mesh(new THREE.SphereGeometry(2.35, 16, 12), pbr(0xf97316, 0.42));
+    yuzu.scale.set(1.12, 0.86, 1.12);
+    yuzu.position.set(0, 32.2, 14.5);
+    yuzu.castShadow = true;
+    bodyPivot.add(yuzu);
+    const yuzuLeaf = new THREE.Mesh(new THREE.SphereGeometry(0.85, 8, 8), grassMat);
+    yuzuLeaf.scale.set(1.4, 0.3, 0.7);
+    yuzuLeaf.position.set(0.6, 34.1, 14.5);
+    bodyPivot.add(yuzuLeaf);
+
+    bodyPivot.add(hillTop);
+    extraAnimPart = yuzu;
+  }
+
+  // 足もつれ警告時の「汗しぶき粒メッシュ」＆引っかかり時の「頭上くるくる星リングメッシュ」
+  const sweatGroup = new THREE.Group();
+  const sweatMat = pbr(0x38bdf8, 0.2, 0.1, { emissive: 0x0284c7, emissiveIntensity: 0.25 });
+  for (let s = 0; s < 4; s++) {
+    const drop = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.24, 8), sweatMat);
+    const a = (s / 4) * Math.PI * 2;
+    drop.position.set(Math.cos(a) * 0.55, 0.2, Math.sin(a) * 0.55);
+    drop.rotation.z = -Math.cos(a) * 0.6;
+    sweatGroup.add(drop);
+  }
+  sweatGroup.visible = false;
+  root.add(sweatGroup);
+
+  const dizzyStars = new THREE.Group();
+  const starMat = pbr(0xfacc15, 0.25, 0.2, { emissive: 0xf59e0b, emissiveIntensity: 0.4 });
+  for (let k = 0; k < 5; k++) {
+    const st = new THREE.Mesh(new THREE.OctahedronGeometry(0.14, 0), starMat);
+    const a = (k / 5) * Math.PI * 2;
+    st.position.set(Math.cos(a) * 0.52, 0, Math.sin(a) * 0.52);
+    dizzyStars.add(st);
+  }
+  dizzyStars.visible = false;
+  root.add(dizzyStars);
+
+  root.userData = { stageId, bodyPivot, legs, extraAnimPart, sweatGroup, dizzyStars };
+  return root;
+}
+
+/* ============================================================================
+ * 8. 実体3D長縄メッシュ（30セグメントのカプセル連結＋地面タイミングガイド影）
+ * ============================================================================ */
+const ROPE_SEGMENTS = 30;
+const ropeGroup = new THREE.Group();
+const ropeMat = pbr(0xfef08a, 0.52, 0.05, { emissive: 0xd97706, emissiveIntensity: 0.08 });
+const ropeCylinders = [];
+const ropeJoints = [];
+
+for (let i = 0; i < ROPE_SEGMENTS; i++) {
+  const cyl = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 10), ropeMat);
+  cyl.castShadow = true;
+  ropeGroup.add(cyl);
+  ropeCylinders.push(cyl);
+}
+for (let i = 0; i <= ROPE_SEGMENTS; i++) {
+  const jt = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), ropeMat);
+  jt.castShadow = true;
+  ropeGroup.add(jt);
+  ropeJoints.push(jt);
+}
+scene.add(ropeGroup);
+
+const ropePoints = Array.from({ length: ROPE_SEGMENTS + 1 }, () => new THREE.Vector3());
+
+// 3D長縄の曲線計算（通常回転時・タイミング引っかかりピン留め時・速度破綻二重足絡み時で構造変化）
+function updateRopeGeometry(stage, angle, radius, snagMode, partnerOffsetX, partnerY) {
+  const halfSpan = stage.ropeSpan * 0.5;
+  const handY = Math.max(1.15, stage.height * 0.34);
+  const minY = radius + 0.03 + getEarthWaveDisplacement(0, 0);
+  const c = (1 + Math.cos(angle)) * 0.5; // 1:真上, 0:真下
+
+  for (let i = 0; i <= ROPE_SEGMENTS; i++) {
+    const t = i / ROPE_SEGMENTS;
+    const u = t * 2 - 1; // [-1, 1]
+    const x = u * halfSpan;
+
+    // 上空では美しい放物線アーチ、真下では主人公と左右ペアの足元全域をフラットに通過
+    const archTop = Math.pow(Math.max(0, 1 - u * u), 0.68);
+    const flatSpan = 0.44;
+    const archBottom = Math.abs(u) <= flatSpan
+      ? 1.0
+      : Math.pow(Math.max(0, (1 - u * u) / (1 - flatSpan * flatSpan)), 0.72);
+    const profile = THREE.MathUtils.lerp(archBottom, archTop, c);
+
+    let y = THREE.MathUtils.lerp(handY, minY + (stage.ropePeakY - minY) * Math.pow(c, 1.12), profile);
+    let z = stage.ropeDepthZ * archTop * Math.sin(angle);
+
+    if (snagMode === 'ANKLE_PIN_SNAG') {
+      // タイミング引っかかり：主人公と左右動物の足首に縄がグイッと折れ曲がって食い込み停止！
+      const ankleY = radius + 0.16;
+      const distHero = Math.abs(x);
+      const distLeft = Math.abs(x + partnerOffsetX);
+      const distRight = Math.abs(x - partnerOffsetX);
+      const minD = Math.min(distHero, distLeft, distRight);
+      const pull = Math.exp(-minD / Math.max(0.8, stage.ropeSpan * 0.055));
+      y = THREE.MathUtils.lerp(handY * (1 - profile * 0.72) + ankleY * 0.4, ankleY, pull);
+      z = THREE.MathUtils.lerp(0.15, 0.45 + radius * 1.4, pull);
+    } else if (snagMode === 'DOUBLE_LEG_TANGLE') {
+      // 無理な速さによる足もつれ破綻：転倒した左右動物の両脚に長縄が二重螺旋状に巻き付いて緊張停止！
+      const tangleY = Math.max(0.35, stage.height * 0.28);
+      const dL = Math.abs(x + partnerOffsetX);
+      const dR = Math.abs(x - partnerOffsetX);
+      const nearPartner = Math.exp(-Math.min(dL, dR) / Math.max(0.9, stage.ropeSpan * 0.07));
+      const loopWave = Math.sin(i * 1.65) * (radius * 3.4 + stage.height * 0.10);
+      y = THREE.MathUtils.lerp(handY * (1 - Math.abs(u) * 0.25), tangleY + Math.abs(loopWave), nearPartner);
+      z = loopWave * nearPartner;
+    }
+
+    ropePoints[i].set(x, y, z);
+  }
+
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const segDir = new THREE.Vector3();
+  const mid = new THREE.Vector3();
+
+  for (let i = 0; i <= ROPE_SEGMENTS; i++) {
+    ropeJoints[i].position.copy(ropePoints[i]);
+    ropeJoints[i].scale.setScalar(radius * 1.04);
+  }
+  for (let i = 0; i < ROPE_SEGMENTS; i++) {
+    const pA = ropePoints[i];
+    const pB = ropePoints[i + 1];
+    segDir.subVectors(pB, pA);
+    const len = segDir.length();
+    mid.addVectors(pA, pB).multiplyScalar(0.5);
+
+    const cyl = ropeCylinders[i];
+    cyl.position.copy(mid);
+    cyl.scale.set(radius, Math.max(0.001, len), radius);
+    if (len > 0.0001) {
+      cyl.quaternion.setFromUnitVectors(upVec, segDir.normalize());
+    }
+  }
+}
+
+/* ============================================================================
+ * 9. 蓄積オブジェクトプール実装（数値指定された個数まで実体メッシュで正確に生成・保持）
+ *    ① 共鳴オーブ：最大45個  ② バウンスフラワー：最大60個  ③ 応援小動物：最大24匹 ＋ 歴代ペア10頭
+ * ============================================================================ */
+const orbMeshes = [];
+const flowerMeshes = [];
+const critterMeshes = [];
+const alumniAnimalMeshes = []; // 最大10頭（5段階×2頭）
+
+const orbGeo = new THREE.IcosahedronGeometry(0.28, 1);
+const orbMat = pbr(0xfbbf24, 0.2, 0.35, { emissive: 0xf59e0b, emissiveIntensity: 0.42 });
+
+function spawnResonanceOrbs(count, currentSpan) {
+  for (let c = 0; c < count; c++) {
+    if (orbMeshes.length >= MAX_RESONANCE_ORBS) break;
+    const idx = orbMeshes.length;
+    const m = new THREE.Mesh(orbGeo, orbMat);
+    m.castShadow = false;
+    const side = idx % 2 === 0 ? -1 : 1;
+    const stackIdx = Math.floor(idx / 2);
+    m.userData = {
+      side,
+      stackIdx,
+      orbitAngle: stackIdx * 0.85,
+      popScale: 0.01
+    };
+    m.position.set(side * (currentSpan * 0.5 + 1.4), 1.0, -1.2);
+    scene.add(m);
+    orbMeshes.push(m);
+  }
+}
+
+const flowerColors = [0xf472b6, 0xfb7185, 0xfacc15, 0xa78bfa, 0x38bdf8];
+function createSingleFlowerMesh(colorHex, scaleVal) {
+  const g = new THREE.Group();
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.38, 6), pbr(0x22c55e, 0.7));
+  stem.position.y = 0.19;
+  g.add(stem);
+
+  const head = new THREE.Group();
+  head.position.y = 0.40;
+  const petalMat = pbr(colorHex, 0.45);
+  for (let p = 0; p < 5; p++) {
+    const a = (p / 5) * Math.PI * 2;
+    const petal = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 8), petalMat);
+    petal.scale.set(1, 0.45, 1.25);
+    petal.position.set(Math.cos(a) * 0.15, 0, Math.sin(a) * 0.15);
+    petal.rotation.y = -a;
+    head.add(petal);
+  }
+  const center = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), pbr(0xfef08a, 0.4));
+  head.add(center);
+  g.add(head);
+  g.userData.targetScale = scaleVal;
+  g.scale.setScalar(0.01);
+  return g;
+}
+
+function spawnBounceFlowers(count, stage) {
+  for (let i = 0; i < count; i++) {
+    if (flowerMeshes.length >= MAX_BOUNCE_FLOWERS) break;
+    const idx = flowerMeshes.length;
+    const ang = idx * 2.39996; // 黄金角で広場から大地へ美しく螺旋分布
+    const r = Math.max(2.6, stage.partnerOffsetX * 0.6 + Math.sqrt(idx + 1) * (1.5 + stage.index * 2.1));
+    // 正面の縄接地ライン(z=0付近)を避けて見やすく咲かせる
+    const zSign = Math.sin(ang) >= 0 ? 1 : -1;
+    const bx = Math.cos(ang) * r;
+    const bz = Math.sin(ang) * r + zSign * 1.4;
+    const sc = 0.85 + stage.index * 0.75;
+    const fl = createSingleFlowerMesh(flowerColors[idx % flowerColors.length], sc);
+    fl.position.set(bx, 0, bz);
+    fl.userData.baseX = bx;
+    fl.userData.baseZ = bz;
+    fl.userData.curScale = 0.01;
+    scene.add(fl);
+    flowerMeshes.push(fl);
+  }
+}
+
+function createCheerCritterMesh(idx, sc) {
+  const g = new THREE.Group();
+  const col = [0xffffff, 0xfed7aa, 0xa7f3d0, 0xfbcfe8][idx % 4];
+  const mat = pbr(col, 0.6);
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10), mat);
+  body.position.y = 0.28;
+  body.castShadow = true;
+  g.add(body);
+  [-0.10, 0.10].forEach((ex) => {
+    const ear = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.22, 6, 8), mat);
+    ear.position.set(ex, 0.60, 0);
+    g.add(ear);
+  });
+  g.userData.targetScale = sc;
+  g.userData.curScale = 0.01;
+  g.userData.hopPhase = idx * 0.9;
+  g.scale.setScalar(0.01);
+  return g;
+}
+
+function spawnCheerCritters(count, stage) {
+  for (let i = 0; i < count; i++) {
+    if (critterMeshes.length >= MAX_CHEER_CRITTERS) break;
+    const idx = critterMeshes.length;
+    const arcAng = -Math.PI * 0.88 + (idx / Math.max(1, MAX_CHEER_CRITTERS - 1)) * Math.PI * 0.76;
+    const dist = 10.5 + (idx % 3) * 6.5 + stage.index * 7.5;
+    const bx = Math.cos(arcAng) * dist;
+    const bz = Math.sin(arcAng) * dist - 3.0;
+    const sc = 1.0 + stage.index * 0.55;
+    const cr = createCheerCritterMesh(idx, sc);
+    cr.position.set(bx, 0, bz);
+    cr.lookAt(0, 0, 0);
+    cr.userData.baseX = bx;
+    cr.userData.baseZ = bz;
+    scene.add(cr);
+    critterMeshes.push(cr);
+  }
+}
+
+/* ============================================================================
+ * 10. ゲーム状態管理・現在の相棒ペア・UI同期
+ * ============================================================================ */
+const state = {
+  reachedStateId: REACHABLE_STATES.PLAYING_ACTIVE,
+  stageIndex: 0,
+  omega: 4.80,
+  targetOmega: 4.80,
+  ropeAngle: Math.PI + 0.08, // 上昇フェーズから開始（約1.3秒後に最初の最下点通過）
+  prevRopeAngle: Math.PI + 0.08,
+  isJumping: false,
+  jumpElapsed: 0,
+  jumpKinematics: computeJumpKinematics(5.50, 0),
+  playerY: 0,
+  partnerY: 0,
+  harmonyCharge: 0,
+  stumbleCount: 0,
+  totemReady: false,
+  comboCount: 0,
+  isSnagged: false,
+  snagType: null,
+  partnerPhysicalState: 'ACTIVE_JUMPING',
+  entrancePop: 1.0,
+  cameraBounceY: 0,
+  cameraBounceVy: 0,
+  orbitYaw: 0,
+  orbitPitch: 0,
+  rainbowArchVisible: false,
+  hasUserInteracted: false
+};
+
+let activePartnerLeft = null;
+let activePartnerRight = null;
+
+function spawnStagePartners(stageIdx) {
+  const st = STAGES[stageIdx];
+  activePartnerLeft = buildAnimalSingle(st.id);
+  activePartnerRight = buildAnimalSingle(st.id);
+
+  const effectScale = Math.max(1.0, st.height * 0.55);
+  [activePartnerLeft, activePartnerRight].forEach((p, idx) => {
+    const sign = idx === 0 ? -1 : 1;
+    p.position.set(sign * st.partnerOffsetX, 0, 0);
+    p.userData.sweatGroup.position.y = st.height * 1.05;
+    p.userData.sweatGroup.scale.setScalar(effectScale);
+    p.userData.dizzyStars.position.y = st.height * 1.12;
+    p.userData.dizzyStars.scale.setScalar(effectScale);
+    scene.add(p);
+  });
+  state.entrancePop = 0.05;
+}
+
+function moveCurrentPartnersToAlumni(prevStageIdx) {
+  if (!activePartnerLeft || !activePartnerRight) return;
+  const st = STAGES[prevStageIdx];
+  const baseAng = -Math.PI * 0.80 + prevStageIdx * 0.36;
+  [activePartnerLeft, activePartnerRight].forEach((p, idx) => {
+    if (alumniAnimalMeshes.length < MAX_ALUMNI_PARTNERS) {
+      const ang = baseAng + idx * 0.14;
+      const dist = st.alumniRadius + 6.0;
+      const bx = Math.cos(ang) * dist;
+      const bz = Math.sin(ang) * dist - 4.0;
+      p.position.set(bx, 0, bz);
+      p.lookAt(0, 0, 0);
+      p.userData.sweatGroup.visible = false;
+      p.userData.dizzyStars.visible = false;
+      p.userData.bodyPivot.rotation.set(0, 0, 0);
+      p.userData.baseX = bx;
+      p.userData.baseZ = bz;
+      alumniAnimalMeshes.push(p);
+    } else {
+      scene.remove(p);
+    }
+  });
+  activePartnerLeft = null;
+  activePartnerRight = null;
+}
+
+// ノンバーバルHUDの図形更新（文字ゼロ）
+const stageNodes = Array.from(document.querySelectorAll('.stage-node'));
+const orbFillEl = document.getElementById('orb-fill');
+const flowerFillEl = document.getElementById('flower-fill');
+const critterFillEl = document.getElementById('critter-fill');
+const speedPanelEl = document.getElementById('speed-panel');
+const optZoneEl = document.getElementById('opt-zone');
+const nextZoneEl = document.getElementById('next-zone');
+const shiftArrowEl = document.getElementById('shift-arrow');
+const speedKnobEl = document.getElementById('speed-knob');
+const pinwheelSvg = document.getElementById('pinwheel-svg');
+const tapRippleHint = document.getElementById('tap-ripple-hint');
+const retryBtn = document.getElementById('retry-btn');
+
+let pinwheelRot = 0;
+
+function omegaToRatio(w) {
+  return THREE.MathUtils.clamp((w - OMEGA_MIN) / (OMEGA_MAX - OMEGA_MIN), 0, 1);
+}
+
+function syncNonverbalHUD() {
+  const st = STAGES[state.stageIndex];
+  const nextSt = STAGES[state.stageIndex + 1] || null;
+
+  stageNodes.forEach((node, idx) => {
+    node.classList.toggle('active', idx === state.stageIndex);
+    node.classList.toggle('done', idx < state.stageIndex || (idx === 4 && state.rainbowArchVisible));
+    node.classList.toggle('next-ready', state.totemReady && idx === state.stageIndex + 1);
+    const pips = node.querySelectorAll('.pip');
+    pips.forEach((pip, pIdx) => {
+      const lit = idx < state.stageIndex || (idx === state.stageIndex && pIdx < state.harmonyCharge);
+      pip.classList.toggle('lit', lit);
+    });
+  });
+
+  orbFillEl.style.width = `${(orbMeshes.length / MAX_RESONANCE_ORBS) * 100}%`;
+  flowerFillEl.style.width = `${(flowerMeshes.length / MAX_BOUNCE_FLOWERS) * 100}%`;
+  critterFillEl.style.width = `${(critterMeshes.length / MAX_CHEER_CRITTERS) * 100}%`;
+
+  const optL = omegaToRatio(st.optMin) * 100;
+  const optR = omegaToRatio(st.optMax) * 100;
+  optZoneEl.style.left = `${optL}%`;
+  optZoneEl.style.width = `${Math.max(4, optR - optL)}%`;
+  const inOpt = state.omega >= st.optMin && state.omega <= st.optMax;
+  optZoneEl.style.borderColor = inOpt ? '#ffffff' : '#fca5a5';
+
+  if (state.totemReady && nextSt && !state.isSnagged) {
+    const nL = omegaToRatio(nextSt.optMin) * 100;
+    const nR = omegaToRatio(nextSt.shiftTriggerMax) * 100;
+    nextZoneEl.style.left = `${nL}%`;
+    nextZoneEl.style.width = `${Math.max(4, nR - nL)}%`;
+    nextZoneEl.classList.add('visible');
+    shiftArrowEl.style.left = `${nR - 2}%`;
+    shiftArrowEl.classList.add('visible');
+  } else {
+    nextZoneEl.classList.remove('visible');
+    shiftArrowEl.classList.remove('visible');
+  }
+
+  speedPanelEl.classList.toggle('locked', state.isSnagged);
+  speedKnobEl.style.left = `${omegaToRatio(state.omega) * 100}%`;
+}
+
+function triggerEarthBounceWave(amp, maxR, stageIdx) {
+  if (amp <= 0.001) return;
+  earthWaves.push({
+    amp,
+    t: 0,
+    speed: stageIdx === 4 ? 10.5 : 13.5,
+    waveLen: stageIdx === 4 ? 26.0 : 12.0,
+    maxR
+  });
+  if (earthWaves.length > 6) earthWaves.shift();
+  // カメラも怖い振動ではなくコミカルなバネ弾みでふわんと跳ねる
+  state.cameraBounceVy += Math.min(16.0, amp * 3.8);
+  sfx.playComicalBounce(stageIdx);
+}
+
+function applyTransitionResult(res) {
+  state.reachedStateId = res.reachedStateId;
+  state.harmonyCharge = res.harmonyCharge;
+  state.stumbleCount = res.stumbleCount;
+  state.totemReady = res.totemReady;
+  state.partnerPhysicalState = res.partnerPhysicalState;
+
+  const curStage = STAGES[state.stageIndex];
+
+  if (res.spawnedOrbs > 0) {
+    state.comboCount += 1;
+    spawnResonanceOrbs(res.spawnedOrbs, curStage.ropeSpan);
+    sfx.playHarmonyChime(state.comboCount);
+  }
+  if (res.spawnedFlowers > 0) {
+    spawnBounceFlowers(res.spawnedFlowers, curStage);
+  }
+  if (res.spawnedCritters > 0) {
+    spawnCheerCritters(res.spawnedCritters, curStage);
+  }
+  if (res.triggerEarthWaveAmp > 0) {
+    triggerEarthBounceWave(res.triggerEarthWaveAmp, curStage.earthWaveRadius, state.stageIndex);
+  }
+
+  if (res.partnerPhysicalState === 'STUMBLE_WOBBLE') {
+    state.comboCount = 0;
+    sfx.playStumbleWarn();
+    if (activePartnerLeft && activePartnerRight) {
+      activePartnerLeft.userData.sweatGroup.visible = true;
+      activePartnerRight.userData.sweatGroup.visible = true;
+    }
+  } else if (activePartnerLeft && activePartnerRight && !res.ropeLocked) {
+    activePartnerLeft.userData.sweatGroup.visible = false;
+    activePartnerRight.userData.sweatGroup.visible = false;
+  }
+
+  // 分岐到達状態①または②：引っかかり停止（自動補正なし、その場に引っかかった相手と長縄を残す）
+  if (res.ropeLocked) {
+    state.isSnagged = true;
+    state.snagType = res.snagType;
+    state.omega = 0;
+    state.targetOmega = 0;
+    sfx.playSnagStop();
+
+    if (activePartnerLeft && activePartnerRight) {
+      activePartnerLeft.userData.dizzyStars.visible = true;
+      activePartnerRight.userData.dizzyStars.visible = true;
+      if (res.snagType === 'DOUBLE_LEG_TANGLE') {
+        activePartnerLeft.userData.sweatGroup.visible = true;
+        activePartnerRight.userData.sweatGroup.visible = true;
+        // 無理な速さで足がもつれてコテンと転倒したコミカルポーズ固定
+        activePartnerLeft.userData.bodyPivot.rotation.set(-0.45, 0.2, 1.25);
+        activePartnerRight.userData.bodyPivot.rotation.set(-0.45, -0.2, -1.25);
+        activePartnerLeft.position.y = curStage.height * 0.22;
+        activePartnerRight.position.y = curStage.height * 0.22;
+      }
+    }
+
+    // 余韻を残してからノンバーバル丸矢印リトライアイコンのみ表示
+    setTimeout(() => {
+      if (state.isSnagged) retryBtn.classList.add('visible');
+    }, 1350);
+  }
+
+  // 分岐到達状態③：次の巨大動物ペアへの交代＆空間拡張
+  if (res.reachedStateId === REACHABLE_STATES.STAGE_EXPANDED_PROGRESSION) {
+    const prevIdx = state.stageIndex;
+    state.stageIndex = res.nextStageIndex;
+    state.ropeAngle = Math.PI + 0.12;
+    state.prevRopeAngle = Math.PI + 0.12;
+    moveCurrentPartnersToAlumni(prevIdx);
+    spawnStagePartners(state.stageIndex);
+    const newSt = STAGES[state.stageIndex];
+    updateShadowFrustum(newSt.shadowExtent);
+    triggerEarthBounceWave(newSt.earthBounceAmp * 0.85, newSt.earthWaveRadius, state.stageIndex);
+    sfx.playStageExpand();
+  }
+
+  // 分岐到達状態④：山サイズ相手のフィナーレ成立
+  if (res.reachedStateId === REACHABLE_STATES.GRAND_EARTH_BOUNCE_FINALE) {
+    state.rainbowArchVisible = true;
+    rainbowArchGroup.visible = true;
+    retryBtn.classList.add('visible');
+    sfx.playStageExpand();
+  }
+
+  syncNonverbalHUD();
+}
+
+function resetGame() {
+  retryBtn.classList.remove('visible');
+
+  // 蓄積オブジェクトをすべて空間からクリア
+  [orbMeshes, flowerMeshes, critterMeshes, alumniAnimalMeshes].forEach((arr) => {
+    while (arr.length > 0) {
+      const m = arr.pop();
+      scene.remove(m);
+    }
+  });
+  if (activePartnerLeft) scene.remove(activePartnerLeft);
+  if (activePartnerRight) scene.remove(activePartnerRight);
+  earthWaves.length = 0;
+
+  state.reachedStateId = REACHABLE_STATES.PLAYING_ACTIVE;
+  state.stageIndex = 0;
+  state.omega = 4.80;
+  state.targetOmega = 4.80;
+  state.ropeAngle = Math.PI + 0.08;
+  state.prevRopeAngle = Math.PI + 0.08;
+  state.isJumping = false;
+  state.jumpElapsed = 0;
+  state.playerY = 0;
+  state.partnerY = 0;
+  state.harmonyCharge = 0;
+  state.stumbleCount = 0;
+  state.totemReady = false;
+  state.comboCount = 0;
+  state.isSnagged = false;
+  state.snagType = null;
+  state.partnerPhysicalState = 'ACTIVE_JUMPING';
+  state.cameraBounceY = 0;
+  state.cameraBounceVy = 0;
+  state.orbitYaw = 0;
+  state.orbitPitch = 0;
+  state.rainbowArchVisible = false;
+  rainbowArchGroup.visible = false;
+
+  heroMesh.position.set(0, 0, 0);
+  updateShadowFrustum(STAGES[0].shadowExtent);
+  spawnStagePartners(0);
+  syncNonverbalHUD();
+}
+
+spawnStagePartners(0);
+syncNonverbalHUD();
+
+/* ============================================================================
+ * 11. タップ＆ドラッグ操作（iPad Pro 2020 横画面最適化・マルチポインタ対応）
+ * ============================================================================ */
+const activePointers = new Map();
+
+function triggerTapJump() {
+  if (state.isSnagged) return;
+  if (state.isJumping) return; // 空中での二重ジャンプ防止
+
+  state.isJumping = true;
+  state.jumpElapsed = 0;
+  // タップした瞬間の回す速さ omega で跳び方（小刻み連続跳び〜ゆったり大ジャンプ）が直接決まる！
+  state.jumpKinematics = computeJumpKinematics(state.omega, state.stageIndex);
+  sfx.playJump(state.omega, state.stageIndex);
+}
+
+function updateOmegaFromTrackClientX(clientX) {
+  const rect = document.getElementById('speed-track').getBoundingClientRect();
+  const ratio = THREE.MathUtils.clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+  state.targetOmega = OMEGA_MIN + ratio * (OMEGA_MAX - OMEGA_MIN);
+}
+
+window.addEventListener('pointerdown', (e) => {
+  if (e.target.closest('#retry-btn')) return;
+  sfx.unlock();
+  state.hasUserInteracted = true;
+
+  const onSpeedBar = Boolean(e.target.closest('#speed-panel'));
+  const inOrbitZone = state.rainbowArchVisible && e.clientY < window.innerHeight * 0.34 && !onSpeedBar;
+
+  activePointers.set(e.pointerId, {
+    startX: e.clientX,
+    startY: e.clientY,
+    lastX: e.clientX,
+    lastY: e.clientY,
+    onSpeedBar,
+    inOrbitZone,
+    isDragging: onSpeedBar || inOrbitZone
+  });
+
+  if (state.isSnagged) return;
+
+  if (onSpeedBar) {
+    updateOmegaFromTrackClientX(e.clientX);
+  } else if (!inOrbitZone) {
+    // 広場タップはラグ0msで即ジャンプ発火（そのまま横ドラッグすれば跳びながら速さも変えられる！）
+    triggerTapJump();
+  }
+}, { passive: false });
+
+window.addEventListener('pointermove', (e) => {
+  const ptr = activePointers.get(e.pointerId);
+  if (!ptr || state.isSnagged) return;
+
+  const dx = e.clientX - ptr.lastX;
+  const dy = e.clientY - ptr.lastY;
+  ptr.lastX = e.clientX;
+  ptr.lastY = e.clientY;
+
+  if (ptr.onSpeedBar) {
+    updateOmegaFromTrackClientX(e.clientX);
+  } else if (ptr.inOrbitZone) {
+    // フィナーレ成立状態でのみ解放される360度カメラオービット操作
+    state.orbitYaw = THREE.MathUtils.clamp(state.orbitYaw - dx * 0.005, -1.25, 1.25);
+    state.orbitPitch = THREE.MathUtils.clamp(state.orbitPitch + dy * 0.003, -0.25, 0.45);
+  } else {
+    if (!ptr.isDragging && Math.hypot(e.clientX - ptr.startX, e.clientY - ptr.startY) > 10) {
+      ptr.isDragging = true;
+    }
+    if (ptr.isDragging) {
+      const normDx = dx / Math.max(320, window.innerWidth);
+      state.targetOmega = THREE.MathUtils.clamp(
+        state.targetOmega + normDx * (OMEGA_MAX - OMEGA_MIN) * 1.45,
+        OMEGA_MIN,
+        OMEGA_MAX
+      );
+    }
+  }
+}, { passive: false });
+
+function releasePointer(e) {
+  activePointers.delete(e.pointerId);
+}
+window.addEventListener('pointerup', releasePointer);
+window.addEventListener('pointercancel', releasePointer);
+
+retryBtn.addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  sfx.unlock();
+  resetGame();
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+/* ============================================================================
+ * 12. メイン3Dアニメーション・物理・状態伝播ループ
+ * ============================================================================ */
+const clock = new THREE.Clock();
+const camTargetPos = new THREE.Vector3().copy(STAGES[0].camPos);
+const camCurrentLook = new THREE.Vector3().copy(STAGES[0].camLook);
+const desiredCamPos = new THREE.Vector3();
+const desiredCamLook = new THREE.Vector3();
+let hintCooldown = 0;
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const elapsed = clock.elapsedTime;
+  const st = STAGES[state.stageIndex];
+
+  // 1. 長縄の回転とドラッグ速度追従（要素A）
+  if (!state.isSnagged) {
+    state.omega = THREE.MathUtils.lerp(state.omega, state.targetOmega, Math.min(1, dt * 10.5));
+
+    // トーテムが拡張待機(totemReady)のとき、ドラッグで次段階の速度帯へ入った瞬間に巨大化遷移を発火！
+    if (state.totemReady && STAGES[state.stageIndex + 1]) {
+      const shiftCheck = evaluateInteractionTransition(
+        {
+          stageIndex: state.stageIndex,
+          currentJumperY: state.playerY,
+          harmonyCharge: state.harmonyCharge,
+          stumbleCount: state.stumbleCount,
+          totemReady: state.totemReady,
+          comboCount: state.comboCount,
+          rainbowArchVisible: state.rainbowArchVisible
+        },
+        {
+          dragOmega: state.omega,
+          atBottomPass: false
+        }
+      );
+      if (shiftCheck.reachedStateId === REACHABLE_STATES.STAGE_EXPANDED_PROGRESSION) {
+        applyTransitionResult(shiftCheck);
+      }
+    }
+
+    const activeStage = STAGES[state.stageIndex];
+    state.prevRopeAngle = state.ropeAngle;
+    state.ropeAngle += state.omega * dt;
+
+    // 振り下ろし風切り音
+    if (state.prevRopeAngle < Math.PI * 0.55 && state.ropeAngle >= Math.PI * 0.55) {
+      sfx.playWhoosh(state.omega, state.stageIndex);
+    }
+
+    // 初期未操作時のノンバーバル波紋ヒント（最初の3ジャンプまで、縄が近づくと波紋リングが光る）
+    hintCooldown -= dt;
+    if (state.stageIndex === 0 && orbMeshes.length < 6 && !state.isJumping && hintCooldown <= 0) {
+      const leadAngle = Math.PI - state.omega * 0.22;
+      if (state.prevRopeAngle < leadAngle && state.ropeAngle >= leadAngle) {
+        tapRippleHint.classList.remove('ping');
+        void tapRippleHint.offsetWidth;
+        tapRippleHint.classList.add('ping');
+        hintCooldown = 0.6;
+      }
+    }
+
+    // 縄が最下点（angle = Math.PI）を通過した瞬間にコア状態遷移評価を実行！
+    if (state.prevRopeAngle < Math.PI && state.ropeAngle >= Math.PI) {
+      const passEval = evaluateInteractionTransition(
+        {
+          stageIndex: state.stageIndex,
+          currentJumperY: state.playerY,
+          harmonyCharge: state.harmonyCharge,
+          stumbleCount: state.stumbleCount,
+          totemReady: state.totemReady,
+          comboCount: state.comboCount,
+          rainbowArchVisible: state.rainbowArchVisible
+        },
+        {
+          dragOmega: state.omega,
+          atBottomPass: true
+        }
+      );
+      applyTransitionResult(passEval);
+    }
+
+    if (state.ropeAngle >= Math.PI * 2) {
+      state.ropeAngle -= Math.PI * 2;
+      state.prevRopeAngle = state.ropeAngle;
+    }
+
+    // ジャンプの物理更新（速さに応じた跳び方：RAPID_HOP / RHYTHM_BOUNCE / GRAND_LEAP）
+    if (state.isJumping) {
+      state.jumpElapsed += dt;
+      const jk = state.jumpKinematics;
+      if (state.jumpElapsed >= jk.airTime) {
+        state.isJumping = false;
+        state.jumpElapsed = 0;
+        state.playerY = 0;
+        state.partnerY = 0;
+      } else {
+        const t = state.jumpElapsed;
+        state.playerY = Math.max(0, jk.playerV0 * t - 0.5 * jk.playerGravity * t * t);
+        state.partnerY = Math.max(0, jk.partnerV0 * t - 0.5 * jk.partnerGravity * t * t);
+      }
+    }
+
+    pinwheelRot += state.omega * dt * 42;
+    pinwheelSvg.style.transform = `rotate(${pinwheelRot}deg)`;
+    syncNonverbalHUD();
+  }
+
+  const curSt = STAGES[state.stageIndex];
+
+  // 2. 大地のコミカルな弾性波（ぽよん変形）更新
+  let needsTerrainUpdate = false;
+  for (let i = earthWaves.length - 1; i >= 0; i--) {
+    earthWaves[i].t += dt;
+    needsTerrainUpdate = true;
+    if (earthWaves[i].t > 2.6) {
+      earthWaves.splice(i, 1);
+      needsTerrainUpdate = true;
+    }
+  }
+  if (needsTerrainUpdate) {
+    const posAttr = terrainMesh.geometry.attributes.position;
+    const basePos = terrainMesh.userData.basePositions;
+    const count = posAttr.count;
+    for (let v = 0; v < count; v++) {
+      const bx = basePos[v * 3];
+      const by = basePos[v * 3 + 1];
+      const bz = basePos[v * 3 + 2];
+      const dy = earthWaves.length > 0 ? getEarthWaveDisplacement(bx, bz) : 0;
+      posAttr.setY(v, by + dy);
+    }
+    posAttr.needsUpdate = true;
+    terrainMesh.geometry.computeVertexNormals();
+  }
+
+  const centerWaveY = getEarthWaveDisplacement(0, 0);
+
+  // 3. 主人公（1.0mのまま！）と巨大な相棒動物ペアのポーズ更新
+  heroMesh.position.set(0, centerWaveY + state.playerY, 0);
+  const hd = heroMesh.userData;
+  if (state.isJumping) {
+    const rapid = state.jumpKinematics.gaitMode === 'RAPID_HOP';
+    const flutter = rapid ? Math.sin(state.jumpElapsed * 38) * 0.45 : 0.35;
+    hd.leftLeg.rotation.x = flutter;
+    hd.rightLeg.rotation.x = -flutter;
+    hd.leftArm.rotation.z = 2.3;
+    hd.rightArm.rotation.z = -2.3;
+  } else {
+    hd.leftLeg.rotation.x = 0;
+    hd.rightLeg.rotation.x = 0;
+    hd.leftArm.rotation.z = 0.45;
+    hd.rightArm.rotation.z = -0.45;
+  }
+  // 遠景段階でも主人公の居場所がわかるよう足元リングを控えめにスケール補正
+  const beaconScale = 1 + state.stageIndex * 0.65;
+  hd.heroBeacon.scale.setScalar(beaconScale);
+
+  // 相棒動物ペア更新
+  state.entrancePop = THREE.MathUtils.lerp(state.entrancePop, 1.0, Math.min(1, dt * 7.5));
+  [activePartnerLeft, activePartnerRight].forEach((partner, idx) => {
+    if (!partner) return;
+    const sign = idx === 0 ? -1 : 1;
+    const px = sign * curSt.partnerOffsetX;
+    partner.position.x = THREE.MathUtils.lerp(partner.position.x, px, Math.min(1, dt * 9));
+    const groundAtPartner = getEarthWaveDisplacement(partner.position.x, 0);
+
+    if (!state.isSnagged) {
+      partner.position.y = groundAtPartner + state.partnerY;
+      // ぽよんとしたSquash & Stretch
+      const stretch = state.isJumping
+        ? (state.jumpKinematics.gaitMode === 'GRAND_LEAP' ? 1.12 : 1.05)
+        : (1.0 - Math.min(0.14, Math.abs(groundAtPartner) * 0.05));
+      const squashXZ = 1 / Math.sqrt(stretch);
+      partner.scale.set(squashXZ * state.entrancePop, stretch * state.entrancePop, squashXZ * state.entrancePop);
+
+      const bp = partner.userData.bodyPivot;
+      if (state.partnerPhysicalState === 'STUMBLE_WOBBLE') {
+        // 無理な速さでの足もつれグラグラ警告モーション
+        bp.rotation.z = Math.sin(elapsed * 22 + idx) * 0.28;
+        bp.rotation.x = Math.cos(elapsed * 19) * 0.16;
+        partner.userData.sweatGroup.rotation.y += dt * 5;
+      } else {
+        // 適正リズムの可愛い待機揺れ・ジャンプ姿勢
+        const waitSway = state.isJumping ? 0 : Math.sin(elapsed * state.omega + idx * 0.5) * 0.04;
+        bp.rotation.z = THREE.MathUtils.lerp(bp.rotation.z, waitSway, dt * 10);
+        bp.rotation.x = THREE.MathUtils.lerp(bp.rotation.x, state.isJumping ? -0.08 : 0, dt * 10);
+      }
+
+      // 手足・耳・鼻アニメーション
+      partner.userData.legs.forEach((leg, lIdx) => {
+        if (state.isJumping) {
+          const spd = state.jumpKinematics.gaitMode === 'RAPID_HOP' ? 36 : 12;
+          leg.rotation.x = Math.sin(state.jumpElapsed * spd + lIdx * Math.PI) * 0.48;
+        } else {
+          leg.rotation.x = THREE.MathUtils.lerp(leg.rotation.x, 0, dt * 12);
+        }
+      });
+      if (partner.userData.extraAnimPart) {
+        if (curSt.id === 'elephant') {
+          partner.userData.extraAnimPart.rotation.x = state.isJumping ? -0.65 : Math.sin(elapsed * 2.5) * 0.12;
+        } else if (curSt.id === 'chick') {
+          partner.userData.extraAnimPart.scale.y = state.isJumping ? (1 + Math.sin(elapsed * 40) * 0.25) : 1;
+        }
+      }
+    } else {
+      // 引っかかり停止時：頭上の星リングだけくるくる回り、引っかかった姿勢と縄がそのまま残る
+      partner.userData.dizzyStars.rotation.y += dt * 2.8;
+    }
+  });
+
+  // 4. 回し手2体とトーテム支柱の3D空間移動（縄が伸びるたび広場から大地へ広がる）
+  const targetHalfSpan = curSt.ropeSpan * 0.5;
+  const stationScale = 1 + state.stageIndex * 0.55;
+  [leftStation, rightStation].forEach((stn) => {
+    const side = stn.userData.side;
+    const tx = side * targetHalfSpan;
+    stn.position.x = THREE.MathUtils.lerp(stn.position.x, tx, Math.min(1, dt * 6.5));
+    stn.position.y = getEarthWaveDisplacement(stn.position.x, 0);
+    stn.scale.setScalar(THREE.MathUtils.lerp(stn.scale.x, stationScale, Math.min(1, dt * 6)));
+    stn.userData.crankPivot.rotation.x = -state.ropeAngle;
+
+    // 要素Cトーテムクリスタルの状態発光（拡張待機で黄金高速回転）
+    const cry = stn.userData.crystal;
+    cry.rotation.y += dt * (state.totemReady ? 5.5 : 1.4);
+    stn.userData.crystalMat.emissiveIntensity = state.totemReady
+      ? (0.55 + Math.sin(elapsed * 9) * 0.35)
+      : 0.16;
+  });
+
+  // 5. 3D長縄メッシュのリアルタイム更新
+  updateRopeGeometry(
+    curSt,
+    state.ropeAngle,
+    curSt.ropeRadius,
+    state.snagType,
+    curSt.partnerOffsetX,
+    state.partnerY
+  );
+
+  // 6. 蓄積オブジェクト（オーブ45個・花60個・応援24匹・歴代10頭）と環境物のコミカル弾み更新
+  orbMeshes.forEach((orb) => {
+    const ud = orb.userData;
+    ud.popScale = THREE.MathUtils.lerp(ud.popScale, 1 + state.stageIndex * 0.35, Math.min(1, dt * 8));
+    orb.scale.setScalar(ud.popScale);
+    ud.orbitAngle += dt * (state.totemReady ? 3.2 : 1.5);
+    const stn = ud.side < 0 ? leftStation : rightStation;
+    const rad = (1.1 + (ud.stackIdx % 3) * 0.35) * stn.scale.x;
+    const cx = stn.position.x + ud.side * 1.4 * stn.scale.x;
+    const cz = -1.2 * stn.scale.x;
+    orb.position.set(
+      cx + Math.cos(ud.orbitAngle) * rad,
+      stn.position.y + (0.8 + ud.stackIdx * 0.22) * stn.scale.x,
+      cz + Math.sin(ud.orbitAngle) * rad
+    );
+  });
+
+  flowerMeshes.forEach((fl) => {
+    const ud = fl.userData;
+    ud.curScale = THREE.MathUtils.lerp(ud.curScale, ud.targetScale, Math.min(1, dt * 8));
+    const wy = getEarthWaveDisplacement(ud.baseX, ud.baseZ);
+    fl.position.y = wy;
+    const bounceSquash = 1 + Math.max(0, wy) * 0.12;
+    fl.scale.set(ud.curScale / Math.sqrt(bounceSquash), ud.curScale * bounceSquash, ud.curScale / Math.sqrt(bounceSquash));
+  });
+
+  critterMeshes.forEach((cr) => {
+    const ud = cr.userData;
+    ud.curScale = THREE.MathUtils.lerp(ud.curScale, ud.targetScale, Math.min(1, dt * 8));
+    const wy = getEarthWaveDisplacement(ud.baseX, ud.baseZ);
+    const cheerHop = state.rainbowArchVisible
+      ? Math.abs(Math.sin(elapsed * 5.5 + ud.hopPhase)) * 0.85 * ud.curScale
+      : Math.max(0, wy * 1.35);
+    cr.position.y = wy + cheerHop;
+    cr.scale.setScalar(ud.curScale);
+  });
+
+  alumniAnimalMeshes.forEach((al, idx) => {
+    const wy = getEarthWaveDisplacement(al.userData.baseX, al.userData.baseZ);
+    const cheer = state.rainbowArchVisible ? Math.abs(Math.sin(elapsed * 4.2 + idx)) * 1.6 : 0;
+    al.position.y = wy + Math.max(0, wy * 0.9) + cheer;
+  });
+
+  bouncyProps.forEach((prop) => {
+    const wy = getEarthWaveDisplacement(prop.baseX, prop.baseZ);
+    prop.mesh.position.y = prop.baseY + wy;
+    const jelly = THREE.MathUtils.clamp(wy * 0.06, -0.18, 0.28);
+    prop.mesh.scale.set(1 - jelly * 0.45, 1 + jelly, 1 - jelly * 0.45);
+    if (prop.blades) {
+      prop.blades.rotation.z += dt * (0.8 + state.omega * 0.35);
+    }
+  });
+
+  clouds.forEach((cg) => {
+    cg.userData.baseAngle += dt * cg.userData.speed;
+    cg.position.x = Math.cos(cg.userData.baseAngle) * cg.userData.radius;
+    cg.position.z = Math.sin(cg.userData.baseAngle) * cg.userData.radius - 35;
+  });
+
+  // 7. 透視投影カメラの3D空間移動・パララックス・引っかかりフォーカス・コミカルバネ揺れ
+  // バネ減衰（怖い小刻みシェイクではなく、ぽよ〜んとした弾性スプリング）
+  state.cameraBounceVy += (-38.0 * state.cameraBounceY - 6.2 * state.cameraBounceVy) * dt;
+  state.cameraBounceY += state.cameraBounceVy * dt;
+
+  if (state.isSnagged) {
+    // 引っかかった終わり：何にどう引っかかったか（動物ペアと絡まった長縄と小さな主人公の対比）が一目で残る3Dアングルへ回り込む
+    desiredCamPos.set(
+      curSt.camPos.x + curSt.ropeSpan * 0.14,
+      curSt.camPos.y * 0.74,
+      curSt.camPos.z * 0.78
+    );
+    desiredCamLook.set(0, curSt.height * 0.36, 0);
+  } else {
+    // 通常プレイ＆フィナーレ：縄の3D回転とドラッグ速度に連動した立体パララックス移動＋オービット回転
+    const ropeParallaxX = Math.sin(state.ropeAngle) * (1.1 + state.stageIndex * 2.4);
+    const ropeParallaxY = Math.cos(state.ropeAngle) * (0.28 + state.stageIndex * 0.85);
+    const baseDist = Math.hypot(curSt.camPos.x, curSt.camPos.z);
+    const yaw = state.orbitYaw + (state.omega - 3.5) * 0.025;
+    desiredCamPos.set(
+      Math.sin(yaw) * baseDist + ropeParallaxX,
+      curSt.camPos.y + ropeParallaxY + state.cameraBounceY + state.orbitPitch * baseDist * 0.35,
+      Math.cos(yaw) * baseDist
+    );
+    desiredCamLook.copy(curSt.camLook);
+    desiredCamLook.y += state.cameraBounceY * 0.35;
+  }
+
+  camTargetPos.lerp(desiredCamPos, Math.min(1, dt * 3.8));
+  camCurrentLook.lerp(desiredCamLook, Math.min(1, dt * 4.5));
+  camera.position.copy(camTargetPos);
+  camera.lookAt(camCurrentLook);
+
+  renderer.render(scene, camera);
+}
+
+/* ============================================================================
+ * 13. 完了条件4：有効入力範囲内の3つの異なる具体的入力値による排他的到達状態検証アサーション
+ * ============================================================================ */
+export function verifyThreeDistinctInputTransitions() {
+  // 共通初期スナップショット：Stage 2 (index=2: カバのペア、適正速度 [2.40, 3.70] rad/s、極端過負荷 > 4.995 rad/s、必要高度 0.24m、現在2回成功済み harmonyCharge=2)
+  const baseSnapshot = {
+    stageIndex: 2,
+    currentJumperY: 0,
+    harmonyCharge: 2,
+    stumbleCount: 0,
+    totemReady: false,
+    comboCount: 2,
+    rainbowArchVisible: false
+  };
+
+  // ケース1：具体的入力値 = { dragOmega: 3.00, tapExecuted: false, tapLeadTime: 0.0, atBottomPass: true }
+  // （有効速度範囲中央 3.00 rad/s、タップ無操作により jumperY = 0.00m < 0.24m）
+  const case1 = evaluateInteractionTransition(baseSnapshot, {
+    dragOmega: 3.00,
+    tapExecuted: false,
+    tapLeadTime: 0.0,
+    atBottomPass: true
+  });
+
+  // ケース2：具体的入力値 = { dragOmega: 3.05, nextShiftOmega: 2.00, tapExecuted: true, tapLeadTime: 0.45, atBottomPass: true }
+  // （カバ適正範囲中央 3.05 rad/s かつ縄到達 0.45秒前タップでクリア→harmonyCharge=3でトーテム発火→次帯 2.00 rad/s ドラッグでゾウ段階へ空間拡張！）
+  const case2 = evaluateInteractionTransition(baseSnapshot, {
+    dragOmega: 3.05,
+    nextShiftOmega: 2.00,
+    tapExecuted: true,
+    tapLeadTime: 0.45,
+    atBottomPass: true
+  });
+
+  // ケース3：具体的入力値 = { dragOmega: 6.80, tapExecuted: true, tapLeadTime: 0.20, atBottomPass: true }
+  // （有効入力範囲の最大値側 6.80 rad/s で高速タップ跳躍→縄自体は jumperY > 0.24m で越えるが、カバの体格上限 3.70 * 1.35 = 4.995 rad/s を超過し足もつれ破綻！）
+  const case3 = evaluateInteractionTransition(baseSnapshot, {
+    dragOmega: 6.80,
+    tapExecuted: true,
+    tapLeadTime: 0.20,
+    atBottomPass: true
+  });
+
+  console.assert(
+    case1.reachedStateId === 'STATE_SNAGGED_ROPE_TIMING',
+    'Assertion Failed [Case 1]: Expected STATE_SNAGGED_ROPE_TIMING',
+    case1
+  );
+  console.assert(
+    case2.reachedStateId === 'STATE_STAGE_EXPANDED_PROGRESSION' && case2.nextStageIndex === 3,
+    'Assertion Failed [Case 2]: Expected STATE_STAGE_EXPANDED_PROGRESSION to stageIndex 3',
+    case2
+  );
+  console.assert(
+    case3.reachedStateId === 'STATE_SNAGGED_SPEED_MISMATCH' && case3.partnerPhysicalState === 'TANGLED_FALL',
+    'Assertion Failed [Case 3]: Expected STATE_SNAGGED_SPEED_MISMATCH with TANGLED_FALL',
+    case3
+  );
+  console.assert(
+    new Set([case1.reachedStateId, case2.reachedStateId, case3.reachedStateId]).size === 3,
+    'Assertion Failed: All 3 inputs must transition to 3 mutually exclusive state IDs'
+  );
+
+  return { case1, case2, case3 };
+}
+
+window.verifyThreeDistinctInputTransitions = verifyThreeDistinctInputTransitions;
+verifyThreeDistinctInputTransitions();
+
+animate();
+
+/*
+================================================================================
+【インタラクティブ実装 完了条件4：3件の具体的入力値・発火条件式・到達状態ID・構造変化の対応関係】
+対象ステージ例：Stage 3（index=2：カバのペア、適正角速度 [2.40, 3.70] rad/s、必要クリアランス高度 0.24m、harmonyCharge=2）
+有効入力範囲：dragOmega ∈ [0.60, 7.20] rad/s、tapExecuted ∈ {false, true}、tapLeadTime ≥ 0.0 s
+
+1. 【具体的入力値①（無操作／タップ遅延）】
+   - 入力値: { dragOmega: 3.00, tapExecuted: false, tapLeadTime: 0.0, atBottomPass: true }
+   - 発火条件式: `input.atBottomPass && jumperY < stage.clearanceY` （実測値: `0.00 < 0.24` が true）
+   - 到達状態ID: `STATE_SNAGGED_ROPE_TIMING` （目標不成立状態①：自動補正なし）
+   - 発生する構造変化:
+     ・表示要素の構成: 長縄3Dメッシュの中央頂点群が主人公および動物の足首座標へV字に折れ曲がりピン留め変形し、頭上に回転する星リング3Dメッシュが出現。
+     ・物理的・論理的ステータス: `omega = 0`, `ropeLocked = true`, `snagType = 'ANKLE_PIN_SNAG'`, `partnerPhysicalState = 'FROZEN_STARTLED'`。
+     ・次に実行可能な操作: ジャンプタップおよび速度ドラッグがロックされ、`['TAP_RETRY_ONLY']`（余韻後のリトライアイコンタップのみ）に制限される。
+
+2. 【具体的入力値②（範囲中央・適正速度タップ＆次段階速度シフト）】
+   - 入力値: { dragOmega: 3.05, nextShiftOmega: 2.00, tapExecuted: true, tapLeadTime: 0.45, atBottomPass: true }
+   - 発火条件式:
+     (第1段) `jumperY >= stage.clearanceY && (omega >= stage.optMin && omega <= stage.optMax)` （`0.89 >= 0.24 && 2.40 <= 3.05 <= 3.70` が true → `harmonyCharge` が 3 に達し要素C `totemReady = true` 発火）
+     (第2段) `result.totemReady && nextStage && (checkOmegaForShift >= nextStage.optMin && checkOmegaForShift <= nextStage.shiftTriggerMax)` （`1.50 <= 2.00 <= 2.39` が true）
+   - 到達状態ID: `STATE_STAGE_EXPANDED_PROGRESSION` （目標成立状態①）
+   - 発生する構造変化:
+     ・表示要素の構成: カバペア2頭が広場外周の観客席へ移動・蓄積保持され、中央に体高7.6mのアフリカゾウペア3Dメッシュが新規出現。長縄スパンが 38m → 86m に伸び、回し手2体と透視投影カメラが遠景3D軌道 (0, 23.5, 79.0) へ空間移動し、共鳴オーブ+3個・弾み花+4個・応援小動物+2匹が実体生成される。
+     ・物理的・論理的ステータス: `stageIndex = 3`, `partnerPhysicalState = 'GIANT_SWAP_ENTRANCE'`, 主人公は1.0mのまま同じ縄を跳び続ける。
+     ・次に実行可能な操作: `['TAP_JUMP', 'DRAG_SPEED']` が新スケール空間で継続実行可能。
+
+3. 【具体的入力値③（最大値側の無理な高速ドラッグ入力）】
+   - 入力値: { dragOmega: 6.80, tapExecuted: true, tapLeadTime: 0.20, atBottomPass: true }
+   - 発火条件式: `jumperY >= stage.clearanceY && !isOptimal && (omega > stage.optMax * 1.35 || omega < stage.optMin * 0.68 || snapshot.stumbleCount + 1 >= 2)` （`0.42 >= 0.24 && 6.80 > 4.995` が true）
+   - 到達状態ID: `STATE_SNAGGED_SPEED_MISMATCH` （目標不成立状態②：過負荷速度による足もつれ破綻、自動補正なし）
+   - 発生する構造変化:
+     ・表示要素の構成: タイミング引っかかりとは異なり、相棒動物ペア自身が横転・脚クロス転倒ポーズに3D変形し、両脚に長縄3Dメッシュが二重ループ状に巻き付いて緊張停止、さらに水色の汗しぶき粒メッシュ＋星リングが出現する。
+     ・物理的・論理的ステータス: `omega = 0`, `ropeLocked = true`, `snagType = 'DOUBLE_LEG_TANGLE'`, `partnerPhysicalState = 'TANGLED_FALL'`。
+     ・次に実行可能な操作: 通常プレイ操作（ジャンプ・ドラッグ変速）はロックされ、`['TAP_RETRY_ONLY']` のみ実行可能。
+================================================================================
+*/
+</script>
+</body>
+</html>
