@@ -1,0 +1,2834 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>&#x1F6E4;</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: linear-gradient(180deg, #56b4e9 0%, #9ad8f7 55%, #f9dba7 100%);
+    touch-action: none;
+  }
+  #scene-container {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+
+  /* Purely graphical non-verbal HUD (ZERO text characters anywhere) */
+  #hud {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 10;
+  }
+
+  /* Top Journey, Stage & Collapse Proximity Bar */
+  #top-bar {
+    position: absolute;
+    top: max(12px, env(safe-area-inset-top));
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(640px, 64vw);
+    height: 76px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  #progress-svg {
+    width: 100%;
+    height: 44px;
+    filter: drop-shadow(0 3px 6px rgba(15, 25, 40, 0.28));
+  }
+  #accum-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    width: 100%;
+  }
+  #cargo-pips-svg {
+    width: 310px;
+    height: 24px;
+    filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.25));
+  }
+  #stress-heat-svg {
+    width: 186px;
+    height: 24px;
+    filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.25));
+  }
+
+  /* Right Vertical Throttle & Safe Speed Window Gauge */
+  #throttle-hud {
+    position: absolute;
+    right: max(16px, env(safe-area-inset-right));
+    top: 50%;
+    transform: translateY(-50%);
+    width: 76px;
+    height: min(370px, 58vh);
+    filter: drop-shadow(0 4px 10px rgba(10, 20, 35, 0.35));
+  }
+  #throttle-svg {
+    width: 100%;
+    height: 100%;
+  }
+
+  /* Center-Upper Fork Preview Badges (Pure Icons) */
+  #fork-hud {
+    position: absolute;
+    top: 96px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 280px;
+    height: 68px;
+    opacity: 0;
+    transition: opacity 0.2s ease;
+    filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.32));
+  }
+  #fork-hud.visible {
+    opacity: 1;
+  }
+
+  /* Cart Balance Tilt Arc right above lower center */
+  #tilt-hud {
+    position: absolute;
+    bottom: max(18px, env(safe-area-inset-bottom));
+    left: 50%;
+    transform: translateX(-50%);
+    width: 210px;
+    height: 64px;
+    filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.3));
+  }
+
+  /* Sound Toggle Icon Button (top-right, pure icon) */
+  #sound-btn {
+    position: absolute;
+    top: max(14px, env(safe-area-inset-top));
+    right: max(18px, env(safe-area-inset-right));
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    border: 2.5px solid rgba(255, 255, 255, 0.85);
+    background: rgba(24, 38, 58, 0.65);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: auto;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+  }
+  #sound-btn:active {
+    transform: scale(0.92);
+  }
+
+  /* Non-Verbal Gesture Onboarding Overlay */
+  #gesture-guide {
+    position: absolute;
+    left: max(22px, env(safe-area-inset-left));
+    top: 50%;
+    transform: translateY(-50%);
+    width: 150px;
+    height: 230px;
+    opacity: 0.94;
+    transition: opacity 0.35s ease;
+    filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.35));
+  }
+  #gesture-guide.hidden {
+    opacity: 0;
+  }
+
+  /* Terminal State Non-Verbal Overlay (Outcome Icon Badge + Interactive Hint + Replay Button) */
+  #terminal-panel {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    padding: 105px 24px max(28px, env(safe-area-inset-bottom));
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.35s ease;
+  }
+  #terminal-panel.active {
+    opacity: 1;
+  }
+  #outcome-badge {
+    width: 220px;
+    height: 112px;
+    filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.38));
+    transform: scale(0.85);
+    transition: transform 0.4s cubic-bezier(0.22, 1.3, 0.36, 1);
+  }
+  #terminal-panel.active #outcome-badge {
+    transform: scale(1);
+  }
+  #terminal-actions {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+  }
+  #sub-interact-hint {
+    width: 78px;
+    height: 78px;
+    border-radius: 22px;
+    background: rgba(255, 255, 255, 0.22);
+    border: 2px dashed rgba(255, 255, 255, 0.75);
+    backdrop-filter: blur(5px);
+    -webkit-backdrop-filter: blur(5px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    animation: pulseHint 1.5s infinite ease-in-out;
+  }
+  #replay-btn {
+    width: 88px;
+    height: 88px;
+    border-radius: 50%;
+    border: 4px solid #fff7d6;
+    background: linear-gradient(145deg, #ff9f1c, #e76f00);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38), inset 0 2px 6px rgba(255, 255, 255, 0.55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    cursor: pointer;
+    transition: transform 0.14s ease;
+  }
+  #terminal-panel.active #replay-btn {
+    pointer-events: auto;
+  }
+  #replay-btn:active {
+    transform: scale(0.9);
+  }
+
+  /* Loading Spinner (Pure Wheel Icon, Zero Text) */
+  #loader {
+    position: fixed;
+    inset: 0;
+    background: linear-gradient(180deg, #56b4e9, #a8e0fa);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 50;
+    transition: opacity 0.4s ease;
+  }
+  #loader.done {
+    opacity: 0;
+    pointer-events: none;
+  }
+  #loader svg {
+    width: 84px;
+    height: 84px;
+    animation: spinWheel 1.1s linear infinite;
+  }
+
+  @keyframes spinWheel {
+    to { transform: rotate(360deg); }
+  }
+  @keyframes pulseHint {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.08); }
+  }
+</style>
+</head>
+<body>
+  <div id="loader">
+    <svg viewBox="0 0 100 100">
+      <circle cx="50" cy="50" r="40" fill="none" stroke="#3a2a1d" stroke-width="10" />
+      <circle cx="50" cy="50" r="32" fill="none" stroke="#d9dde2" stroke-width="4" />
+      <line x1="50" y1="14" x2="50" y2="86" stroke="#3a2a1d" stroke-width="7" />
+      <line x1="14" y1="50" x2="86" y2="50" stroke="#3a2a1d" stroke-width="7" />
+      <line x1="25" y1="25" x2="75" y2="75" stroke="#3a2a1d" stroke-width="6" />
+      <line x1="75" y1="25" x2="25" y2="75" stroke="#3a2a1d" stroke-width="6" />
+      <circle cx="50" cy="50" r="11" fill="#ffb703" stroke="#3a2a1d" stroke-width="4" />
+    </svg>
+  </div>
+
+  <div id="scene-container"></div>
+
+  <div id="hud">
+    <!-- Top Progress: 3 Stages, 4 Forks, Red Collapse Wave, Minecart & Station -->
+    <div id="top-bar">
+      <svg id="progress-svg" viewBox="0 0 600 44">
+        <rect x="14" y="18" width="552" height="10" rx="5" fill="rgba(22,34,48,0.68)" stroke="rgba(255,255,255,0.65)" stroke-width="1.5" />
+        <!-- Stage Divider Icons: Stage 1 Pine (x=24), Stage 2 Gorge Arch (x=180), Stage 3 Bridge Tower (x=378), Goal Station (x=566) -->
+        <polygon points="24,4 16,16 32,16" fill="#2d9cdb" opacity="0.9" />
+        <polygon points="24,1 18,11 30,11" fill="#27ae60" />
+        <!-- Stage 2 marker at 30% -->
+        <line x1="180" y1="13" x2="180" y2="33" stroke="#f2994a" stroke-width="2.5" stroke-dasharray="2,2" />
+        <path d="M172,13 Q180,3 188,13" fill="none" stroke="#e67e22" stroke-width="3" />
+        <!-- Stage 3 marker at 66% -->
+        <line x1="378" y1="13" x2="378" y2="33" stroke="#f2c94c" stroke-width="2.5" stroke-dasharray="2,2" />
+        <path d="M370,13 L374,3 L378,11 L382,3 L386,13" fill="none" stroke="#f2c94c" stroke-width="2.4" />
+        <!-- Station icon at right -->
+        <polygon points="555,15 568,5 581,15" fill="#eb5757" stroke="#fff" stroke-width="1.4" />
+        <rect x="558" y="15" width="20" height="15" rx="2" fill="#f7d794" stroke="#593c1f" stroke-width="1.5" />
+
+        <!-- Collapse Fill Bar -->
+        <rect id="hud-collapse-bar" x="15" y="19" width="0" height="8" rx="4" fill="#ff4d4d" />
+        <!-- Safe Track Ahead Highlight -->
+        <g id="hud-fork-dots"></g>
+        <!-- Collapse Jagged Wave Head -->
+        <g id="hud-collapse-head" transform="translate(15, 23)">
+          <circle r="8" fill="#ff3b30" stroke="#fff" stroke-width="1.8" />
+          <path d="M-4,-3 L2,0 L-3,4 M1,-4 L5,1" stroke="#ffe66d" stroke-width="1.8" fill="none" stroke-linecap="round" />
+        </g>
+        <!-- Minecart Marker -->
+        <g id="hud-cart-marker" transform="translate(15, 23)">
+          <rect x="-9" y="-8" width="18" height="11" rx="2.5" fill="#ffb703" stroke="#222" stroke-width="1.8" />
+          <circle cx="-5" cy="5" r="3.2" fill="#dfe6e9" stroke="#222" stroke-width="1.4" />
+          <circle cx="5" cy="5" r="3.2" fill="#dfe6e9" stroke="#222" stroke-width="1.4" />
+        </g>
+      </svg>
+
+      <div id="accum-row">
+        <!-- Accumulator 1: 12 Cargo Stack Pips -->
+        <svg id="cargo-pips-svg" viewBox="0 0 310 24">
+          <rect x="1" y="2" width="308" height="20" rx="10" fill="rgba(20,32,48,0.62)" stroke="rgba(255,255,255,0.45)" stroke-width="1.2" />
+          <!-- Crate icon at left -->
+          <rect x="9" y="5" width="14" height="14" rx="2" fill="#e09f3e" stroke="#fff3b0" stroke-width="1.3" />
+          <line x1="9" y1="12" x2="23" y2="12" stroke="#540b0e" stroke-width="1.4" />
+          <line x1="16" y1="5" x2="16" y2="19" stroke="#540b0e" stroke-width="1.4" />
+          <g id="hud-cargo-slots"></g>
+        </svg>
+
+        <!-- Accumulator 2 & 3: Tilt Stress & Wheel Brake Heat Bars -->
+        <svg id="stress-heat-svg" viewBox="0 0 186 24">
+          <rect x="1" y="2" width="184" height="20" rx="10" fill="rgba(20,32,48,0.62)" stroke="rgba(255,255,255,0.45)" stroke-width="1.2" />
+          <!-- Spark/Tilt icon + bar -->
+          <polygon points="15,5 19,11 25,12 19,15 20,20 15,16 10,20 11,15 6,12 12,11" fill="#ffbe0b" />
+          <rect x="28" y="8" width="56" height="8" rx="4" fill="rgba(255,255,255,0.18)" />
+          <rect id="hud-stress-fill" x="28" y="8" width="0" height="8" rx="4" fill="#ff9f1c" />
+          <!-- Wheel Heat icon + bar -->
+          <circle cx="102" cy="12" r="6" fill="none" stroke="#ff595e" stroke-width="2.2" />
+          <circle cx="102" cy="12" r="2" fill="#ffca3a" />
+          <rect x="114" y="8" width="60" height="8" rx="4" fill="rgba(255,255,255,0.18)" />
+          <rect id="hud-heat-fill" x="114" y="8" width="0" height="8" rx="4" fill="#ff595e" />
+        </svg>
+      </div>
+    </div>
+
+    <!-- Upcoming Fork Direction Graphic Indicator -->
+    <svg id="fork-hud" viewBox="0 0 280 68">
+      <!-- Left Detour (Cargo + Curve) -->
+      <g id="fork-left-badge" transform="translate(8, 6)">
+        <rect x="0" y="0" width="118" height="56" rx="16" fill="rgba(35,28,16,0.75)" stroke="#ffb703" stroke-width="3" />
+        <path d="M34,28 L16,28 M24,18 L14,28 L24,38" stroke="#ffd166" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+        <!-- Treasure Crate Icon -->
+        <rect x="46" y="14" width="28" height="28" rx="4" fill="#e09f3e" stroke="#fff3b0" stroke-width="2" />
+        <line x1="46" y1="28" x2="74" y2="28" stroke="#5c2c06" stroke-width="2.5" />
+        <circle cx="60" cy="28" r="4" fill="#ffd166" />
+        <!-- Sharp Curve Wave Icon -->
+        <path d="M84,40 Q104,28 86,16" stroke="#ff6b6b" stroke-width="3.5" fill="none" stroke-linecap="round" />
+      </g>
+      <!-- Right Shortcut (Fast + Stable) -->
+      <g id="fork-right-badge" transform="translate(154, 6)">
+        <rect x="0" y="0" width="118" height="56" rx="16" fill="rgba(16,36,38,0.75)" stroke="#2ec4b6" stroke-width="3" />
+        <!-- Smooth Straight Track / Shield Icon -->
+        <line x1="22" y1="40" x2="28" y2="16" stroke="#7bf1a8" stroke-width="3.5" stroke-linecap="round" />
+        <line x1="38" y1="40" x2="34" y2="16" stroke="#7bf1a8" stroke-width="3.5" stroke-linecap="round" />
+        <line x1="21" y1="34" x2="39" y2="34" stroke="#cbf3f0" stroke-width="2.5" />
+        <line x1="24" y1="24" x2="37" y2="24" stroke="#cbf3f0" stroke-width="2.5" />
+        <circle cx="62" cy="28" r="12" fill="#2ec4b6" opacity="0.28" />
+        <path d="M55,28 L61,34 L71,22" stroke="#7bf1a8" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M84,28 L102,28 M94,18 L104,28 L94,38" stroke="#7bf1a8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+      </g>
+    </svg>
+
+    <!-- Right Vertical Throttle Lever & Dynamic Safe Curve Window -->
+    <div id="throttle-hud">
+      <svg id="throttle-svg" viewBox="0 0 76 340">
+        <!-- Fast Flame/Wind Icon at top -->
+        <path d="M38,8 C46,18 50,24 44,32 C41,36 33,36 31,31 C28,25 33,17 38,8 Z" fill="#ff9f1c" stroke="#fff" stroke-width="1.4" />
+        <!-- Track Background -->
+        <rect x="24" y="42" width="28" height="240" rx="14" fill="rgba(18,28,42,0.74)" stroke="rgba(255,255,255,0.68)" stroke-width="2" />
+        <!-- Safe Speed Window Band (dynamic height based on curve sharpness & cargo) -->
+        <rect id="hud-safe-band" x="27" y="62" width="22" height="145" rx="9" fill="rgba(46, 204, 113, 0.34)" stroke="#2ecc71" stroke-width="1.5" />
+        <!-- Collapse Minimum Speed Danger Zone at bottom -->
+        <rect id="hud-collapse-speed-zone" x="27" y="218" width="22" height="61" rx="9" fill="rgba(255, 71, 87, 0.42)" />
+        <!-- Actual Current Speed Bar Fill -->
+        <rect id="hud-speed-fill" x="31" y="180" width="14" height="98" rx="7" fill="#ffd166" />
+        <!-- Player Chosen Throttle Handle -->
+        <g id="hud-throttle-knob" transform="translate(38, 162)">
+          <rect x="-24" y="-10" width="48" height="20" rx="10" fill="#ffffff" stroke="#1d3557" stroke-width="3" />
+          <line x1="-11" y1="-3" x2="11" y2="-3" stroke="#457b9d" stroke-width="2" stroke-linecap="round" />
+          <line x1="-11" y1="3" x2="11" y2="3" stroke="#457b9d" stroke-width="2" stroke-linecap="round" />
+        </g>
+        <!-- Bottom Tap Brake Icon Indicator -->
+        <g id="hud-brake-lamp" transform="translate(38, 310)">
+          <circle r="20" fill="rgba(24,36,52,0.8)" stroke="rgba(255,255,255,0.7)" stroke-width="2" />
+          <circle cx="0" cy="0" r="9" fill="none" stroke="#dfe6e9" stroke-width="3" />
+          <path d="M-12,-9 A14,14 0 0,0 -12,9" stroke="#ff4d4d" stroke-width="4.5" fill="none" stroke-linecap="round" />
+          <path d="M12,-9 A14,14 0 0,1 12,9" stroke="#ff4d4d" stroke-width="4.5" fill="none" stroke-linecap="round" />
+        </g>
+      </svg>
+    </div>
+
+    <!-- Bottom Cart Tilt Balance Arc -->
+    <svg id="tilt-hud" viewBox="0 0 210 64">
+      <path d="M 22 52 A 85 85 0 0 1 188 52" fill="none" stroke="rgba(20,30,45,0.68)" stroke-width="12" stroke-linecap="round" />
+      <path d="M 24 50 A 85 85 0 0 1 56 20" fill="none" stroke="#ff4d4d" stroke-width="8" stroke-linecap="round" />
+      <path d="M 154 20 A 85 85 0 0 1 186 50" fill="none" stroke="#ff4d4d" stroke-width="8" stroke-linecap="round" />
+      <path d="M 64 17 A 85 85 0 0 1 146 17" fill="none" stroke="#2ecc71" stroke-width="7" stroke-linecap="round" />
+      <!-- Needle pivoting at (105, 56) -->
+      <g id="hud-tilt-needle" transform="translate(105, 54) rotate(0)">
+        <line x1="0" y1="0" x2="0" y2="-40" stroke="#ffffff" stroke-width="4" stroke-linecap="round" />
+        <rect x="-10" y="-34" width="20" height="11" rx="3" fill="#ffb703" stroke="#1d3557" stroke-width="2" />
+        <circle cx="0" cy="0" r="5.5" fill="#fff" stroke="#1d3557" stroke-width="2.5" />
+      </g>
+    </svg>
+
+    <!-- Non-Verbal Gesture Guide (Fades once player interacts) -->
+    <svg id="gesture-guide" viewBox="0 0 150 230">
+      <rect x="6" y="6" width="138" height="218" rx="22" fill="rgba(18,30,46,0.66)" stroke="rgba(255,255,255,0.55)" stroke-width="2" />
+      <!-- Up/Down Drag Icon -->
+      <path d="M44,32 L44,98 M33,44 L44,30 L55,44 M33,86 L44,100 L55,86" stroke="#ffd166" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+      <circle cx="44" cy="65" r="9" fill="#ffffff" opacity="0.9" />
+      <!-- Speed Flame / Slow Wave next to Up/Down -->
+      <path d="M88,36 C94,44 97,49 92,55 C89,58 83,58 82,54 C80,49 84,43 88,36 Z" fill="#ff9f1c" />
+      <circle cx="88" cy="90" r="8" fill="none" stroke="#4ea8de" stroke-width="3" stroke-dasharray="4,3" />
+
+      <!-- Left/Right Drag Fork Icon -->
+      <path d="M32,138 L118,138 M44,127 L30,138 L44,149 M106,127 L120,138 L106,149" stroke="#7bf1a8" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+      <path d="M75,160 L75,146 L61,132 M75,146 L89,132" stroke="#ffffff" stroke-width="2.6" fill="none" stroke-linecap="round" />
+
+      <!-- Tap Emergency Brake Icon -->
+      <circle cx="54" cy="192" r="14" fill="none" stroke="#ff595e" stroke-width="3" />
+      <circle cx="54" cy="192" r="6" fill="#ffffff" />
+      <path d="M88,183 A12,12 0 0,0 88,201 M108,183 A12,12 0 0,1 108,201" stroke="#ff595e" stroke-width="4" fill="none" stroke-linecap="round" />
+      <circle cx="98" cy="192" r="6" fill="#dfe6e9" />
+    </svg>
+
+    <!-- Sound Toggle Button -->
+    <button id="sound-btn" aria-label="audio">
+      <svg id="sound-svg" width="26" height="26" viewBox="0 0 28 28">
+        <polygon points="4,10 10,10 16,5 16,23 10,18 4,18" fill="#ffffff" />
+        <path id="sound-waves" d="M20,9 A7,7 0 0,1 20,19 M23,6 A11,11 0 0,1 23,22" stroke="#ffd166" stroke-width="2.5" fill="none" stroke-linecap="round" />
+      </svg>
+    </button>
+
+    <!-- Terminal State Overlay (100% Graphical Icons, Zero Text) -->
+    <div id="terminal-panel">
+      <svg id="outcome-badge" viewBox="0 0 220 112"></svg>
+      <div id="terminal-actions">
+        <div id="sub-interact-hint">
+          <svg id="sub-hint-svg" width="54" height="54" viewBox="0 0 60 60"></svg>
+        </div>
+        <button id="replay-btn" aria-label="replay">
+          <svg width="52" height="52" viewBox="0 0 60 60">
+            <path d="M46,30 A16,16 0 1,1 41,17" fill="none" stroke="#ffffff" stroke-width="6.5" stroke-linecap="round" />
+            <polygon points="44,8 47,23 32,20" fill="#ffffff" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+<script type="module">
+// ============================================================================
+// Load Three.js r160 with resilient multi-CDN fallback
+// ============================================================================
+let THREE;
+const cdnUrls = [
+  'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js',
+  'https://unpkg.com/three@0.160.0/build/three.module.js',
+  'https://esm.sh/three@0.160.0'
+];
+for (const url of cdnUrls) {
+  try {
+    THREE = await import(url);
+    if (THREE && THREE.Scene) break;
+  } catch (err) {
+    console.warn('CDN fallback:', url);
+  }
+}
+
+// ============================================================================
+// Explicit Quantitative Specification Constants (物量の数値指定)
+// ============================================================================
+const SPEC_COUNTS = Object.freeze({
+  STAGES: 3,                     // 3段階: 山腹の採掘林道(0..29) / 断崖の赤岩渓谷(30..65) / 大吊り橋と対岸アプローチ(66..99)+駅(100..107)
+  LONGITUDINAL_INTERVALS: 100,   // 後ろから1区間ずつ崩れる進行区間数: 100区間
+  COLLAPSIBLE_RAIL_MESHES: 144,  // 分岐4箇所の左右並走区間(4*11*2=88) + 単線区間(56) = 144基の実在崩落3D線路セグメント
+  STATION_RAIL_MESHES: 8,        // 向こう岸の駅ホーム固定3D線路セグメント: 8基 (計152基)
+  BRANCH_SWITCHES: 4,            // 左右分岐ポイント切替機＆標識3Dギミック: 4基
+  CARGO_ITEMS: 12,               // 寄り道ルート上の実在3D荷物オブジェクト総数: 12個 (各分岐3個×4箇所、荷台に最大12個積み上がる)
+  SPARK_PARTICLES: 60,           // 車輪・急ブレーキ3D火花パーティクルプール: 60個
+  DUST_PUFFS: 48,                // 崩落土煙・蒸気3Dパフパーティクルプール: 48個
+  CONFETTI_PIECES: 80,           // 対岸駅フィナーレ祝福3D紙吹雪メッシュ: 80個
+  ENV_PROPS: 90,                 // 山岳樹木36 + 渓谷奇岩・岩門34 + 吊り橋主塔・渓谷岩20 = 90個
+  CLOUDS: 18                     // 立体雲クラスター: 18個
+});
+
+const SEG_LEN = 4.2;
+const STATION_GOAL_SEGMENT = 100.0;
+
+// 4 Branching Forks along the 100-segment mountain course
+const FORKS = [
+  { id: 0, start: 13.0, end: 24.0, cargoSegs: [16.0, 18.5, 21.0], leftOffset: -6.8, rightOffset: 2.4, lift: 1.3 },
+  { id: 1, start: 33.0, end: 44.0, cargoSegs: [36.0, 38.5, 41.0], leftOffset: -7.5, rightOffset: 2.4, lift: 1.6 },
+  { id: 2, start: 52.0, end: 63.0, cargoSegs: [55.0, 57.5, 60.0], leftOffset: -8.0, rightOffset: 2.4, lift: 1.9 },
+  { id: 3, start: 74.0, end: 85.0, cargoSegs: [77.0, 79.5, 82.0], leftOffset: -8.5, rightOffset: 2.4, lift: 2.2 }
+];
+
+const SPINE_CURVES = [
+  [5.0, 11.0, 0.095],
+  [25.5, 31.5, -0.155],
+  [45.5, 50.8, 0.165],
+  [65.0, 72.0, -0.175],
+  [87.5, 94.5, 0.180]
+];
+
+// Exclusive Terminal State IDs (排他的な4種類の到達状態ID)
+const TERMINAL_STATES = Object.freeze({
+  FAIL_COLLAPSE_DROP: 'STATE_FAIL_COLLAPSE_DROP',   // 目標不成立1: 低速による崩落追いつかれ谷落下（自動救済なし）
+  FAIL_CURVE_DERAIL:  'STATE_FAIL_CURVE_DERAIL',    // 目標不成立2: 高速・過積載カーブ進入による遠心過負荷脱線（自動補正なし）
+  CLEAR_LIGHT_ESCAPE: 'STATE_CLEAR_LIGHT_ESCAPE',   // 目標成立1: 近道優先・軽装での対岸駅すべり込み生還 (荷物 0..4個)
+  CLEAR_CARGO_JACKPOT:'STATE_CLEAR_CARGO_JACKPOT'   // 目標成立2: 寄り道制覇・荷物の山(5..12個)を積んだまま対岸駅大歓声フィナーレ
+});
+
+// ============================================================================
+// Precompute True 3D Mountain Railway Spline Coordinates
+// ============================================================================
+const SPLINE_STEP = 0.1;
+const MIN_S = -3.0;
+const MAX_S = 110.0;
+const NUM_SAMPLES = Math.round((MAX_S - MIN_S) / SPLINE_STEP) + 1;
+const spineSamples = [];
+
+{
+  let sx = 0, sz = 0, theta = 0;
+  for (let i = 0; i < NUM_SAMPLES; i++) {
+    const s = MIN_S + i * SPLINE_STEP;
+    let dtheta = 0;
+    for (const [cs, ce, rate] of SPINE_CURVES) {
+      if (s >= cs && s <= ce) {
+        const u = (s - cs) / (ce - cs);
+        dtheta += rate * Math.sin(Math.PI * u);
+      }
+    }
+    let elev;
+    if (s < 0) {
+      elev = 26.0;
+    } else if (s < 66.0) {
+      elev = 26.0 - 10.0 * (s / 66.0) + 0.65 * Math.sin(s * 0.22);
+    } else if (s < 100.0) {
+      const u3 = (s - 66.0) / 34.0;
+      elev = 16.0 + 1.5 * Math.sin(Math.PI * u3 * 0.5) - 0.5 * Math.sin(Math.PI * u3);
+    } else {
+      elev = 17.5;
+    }
+    spineSamples.push({ x: sx, y: elev, z: sz, theta });
+    theta += dtheta * SPLINE_STEP;
+    sx += Math.sin(theta) * (SEG_LEN * SPLINE_STEP);
+    sz += -Math.cos(theta) * (SEG_LEN * SPLINE_STEP);
+  }
+}
+
+function sampleSpine(s) {
+  const sc = Math.max(MIN_S, Math.min(MAX_S - 0.001, s));
+  const fidx = (sc - MIN_S) / SPLINE_STEP;
+  const i0 = Math.floor(fidx);
+  const t = fidx - i0;
+  const i1 = Math.min(NUM_SAMPLES - 1, i0 + 1);
+  const p0 = spineSamples[i0];
+  const p1 = spineSamples[i1];
+  return {
+    x: p0.x + (p1.x - p0.x) * t,
+    y: p0.y + (p1.y - p0.y) * t,
+    z: p0.z + (p1.z - p0.z) * t,
+    theta: p0.theta + (p1.theta - p0.theta) * t
+  };
+}
+
+function sampleTrackPos(s, forkChoices, explicitBranchForFork = null) {
+  const sp = sampleSpine(s);
+  const rx = Math.cos(sp.theta);
+  const rz = Math.sin(sp.theta);
+  let offset = 0;
+  let lift = 0;
+  for (const f of FORKS) {
+    if (s >= f.start && s <= f.end) {
+      const u = (s - f.start) / (f.end - f.start);
+      const sSin = Math.sin(Math.PI * u);
+      const w = sSin * sSin;
+      const choice = (explicitBranchForFork !== null) ? explicitBranchForFork : forkChoices[f.id];
+      if (choice < 0) {
+        offset = f.leftOffset * w;
+        lift = f.lift * w;
+      } else {
+        offset = f.rightOffset * w;
+        lift = 0;
+      }
+      break;
+    }
+  }
+  return {
+    x: sp.x + rx * offset,
+    y: sp.y + lift,
+    z: sp.z + rz * offset,
+    spineTheta: sp.theta
+  };
+}
+
+function sampleTrackPose(s, forkChoices, explicitBranch = null) {
+  const ds = 0.22;
+  const pPrev = sampleTrackPos(s - ds, forkChoices, explicitBranch);
+  const pCurr = sampleTrackPos(s, forkChoices, explicitBranch);
+  const pNext = sampleTrackPos(s + ds, forkChoices, explicitBranch);
+  const dx = pNext.x - pPrev.x;
+  const dy = pNext.y - pPrev.y;
+  const dz = pNext.z - pPrev.z;
+  const horiz = Math.hypot(dx, dz) || 0.0001;
+  const yaw = Math.atan2(dx, -dz);
+  const pitch = Math.atan2(dy, horiz);
+  return { x: pCurr.x, y: pCurr.y, z: pCurr.z, yaw, pitch };
+}
+
+function getGeomCurvature(s, forkChoices) {
+  const ds = 0.4;
+  const p0 = sampleTrackPos(s - ds, forkChoices);
+  const p1 = sampleTrackPos(s, forkChoices);
+  const p2 = sampleTrackPos(s + ds, forkChoices);
+  const th1 = Math.atan2(p1.x - p0.x, -(p1.z - p0.z));
+  const th2 = Math.atan2(p2.x - p1.x, -(p2.z - p1.z));
+  let dth = th2 - th1;
+  while (dth > Math.PI) dth -= 2 * Math.PI;
+  while (dth < -Math.PI) dth += 2 * Math.PI;
+  const raw = (dth / ds) * 3.2;
+  return Math.max(-1.15, Math.min(1.15, raw));
+}
+
+function getStageIndex(seg) {
+  if (seg < 30.0) return 0;
+  if (seg < 66.0) return 1;
+  return 2;
+}
+
+// ============================================================================
+// Pure Core Simulation & State Propagation Engine
+// (Shared identically by Live 3D Game & Deterministic Verification Suite)
+// ============================================================================
+function createSimState() {
+  // Element states for multi-stage propagation chains:
+  // Chain 1: BranchSwitch[0..3] ('RIGHT_SHORTCUT_LOCKED' | 'LEFT_DETOUR_LOCKED')
+  //          -> CargoItem[0..11] ('ON_TRACK' | 'STACKED' | 'SCATTERED' | 'SHOWCASED')
+  //          -> SuspensionSystem ('STABLE' | 'TILTING_CRITICAL' | 'DERAILED')
+  //          -> Cart ('READY' | 'RUNNING' | TerminalState)
+  // Chain 2: TrackSegment[0..99] ('INTACT' | 'PRE_TREMOR' | 'SHAKING' | 'FALLING')
+  //          -> CollapseWave -> Cart / StationPlatform
+  const segmentStates = new Array(SPEC_COUNTS.LONGITUDINAL_INTERVALS).fill('INTACT');
+  const cargoStates = new Array(SPEC_COUNTS.CARGO_ITEMS).fill('ON_TRACK');
+  const switchStates = ['RIGHT_SHORTCUT_LOCKED', 'RIGHT_SHORTCUT_LOCKED', 'RIGHT_SHORTCUT_LOCKED', 'RIGHT_SHORTCUT_LOCKED'];
+
+  return {
+    phase: 'READY', // 'READY' until first parameterized user input evaluates throttle/branch/brake
+    segmentPos: 0.0,
+    vSeg: 0.0,
+    throttleNorm: 0.0,
+    cargoCount: 0,
+    cogHeight: 0.65,
+    collectedCargo: new Set(),
+    cargoStates,
+    forkChoices: [1, 1, 1, 1], // +1 = RIGHT_SHORTCUT, -1 = LEFT_DETOUR
+    switchStates,
+    collapseFront: -2.4,
+    collapseSpeed: 0.0,
+    segmentStates,
+    suspensionState: 'STABLE',
+    tiltStress: 0.0,           // Accumulator #2A: Centrifugal tilt instability [0..1]
+    rollAngle: 0.0,
+    cargoSwayAngle: 0.0,
+    cargoSwayVel: 0.0,
+    brakeState: 'RELEASED',
+    brakeHeat: 0.0,            // Accumulator #2B: Wheel & brake thermal load [0..1]
+    brakeCooldown: 0.0,
+    brakeClampTimer: 0.0,
+    curvNow: 0.0,
+    loadRatio: 0.0,
+    rearTremorIntensity: 0.0,
+    terminalState: null,
+    physicsMode: 'ON_RAILS',
+    stationCraneState: 'LOCKED_IDLE',
+    nextAllowedOps: ['DRAG_VERTICAL_SPEED', 'DRAG_HORIZONTAL_FORK', 'TAP_EMERGENCY_BRAKE'],
+    time: 0.0,
+    readyTremorTime: 0.0,
+    events: []
+  };
+}
+
+function applyParameterizedStartInput(sim, input) {
+  if (sim.phase !== 'READY') return;
+  // Direct quantitative evaluation of initial input parameters (never argumentless!)
+  const dy = (typeof input.dragDeltaY === 'number') ? input.dragDeltaY : 0;
+  const bx = (typeof input.branchDragX === 'number') ? input.branchDragX : 0;
+  const isTap = Boolean(input.curveBrakeTap);
+
+  if (bx <= -24 || bx >= 24) {
+    const dir = bx <= -24 ? -1 : 1;
+    sim.forkChoices[0] = dir;
+    sim.switchStates[0] = (dir < 0) ? 'LEFT_DETOUR_LOCKED' : 'RIGHT_SHORTCUT_LOCKED';
+    sim.events.push({ type: 'SWITCH_CHANGED', forkId: 0, dir });
+  }
+
+  if (isTap && Math.abs(dy) < 16 && Math.abs(bx) < 24) {
+    // Tap releases parking shoe into cautious low-throttle roll
+    sim.throttleNorm = -0.20;
+    sim.vSeg = 2.1;
+  } else {
+    sim.throttleNorm = Math.max(-1.0, Math.min(1.0, dy / 160.0));
+    sim.vSeg = 2.4;
+  }
+  sim.phase = 'RUNNING';
+}
+
+function stepSimCore(sim, input, dt) {
+  sim.events.length = 0;
+  if (sim.terminalState !== null) return sim;
+
+  if (sim.phase === 'READY') {
+    sim.readyTremorTime += dt;
+    const hasParamInput =
+      (typeof input.dragDeltaY === 'number' && Math.abs(input.dragDeltaY) >= 8) ||
+      (typeof input.branchDragX === 'number' && Math.abs(input.branchDragX) >= 24) ||
+      Boolean(input.curveBrakeTap);
+    if (hasParamInput) {
+      applyParameterizedStartInput(sim, input);
+    } else {
+      return sim;
+    }
+  }
+
+  // 1. Evaluate player vertical drag input -> continuous target speed command
+  if (typeof input.dragDeltaY === 'number') {
+    sim.throttleNorm = Math.max(-1.0, Math.min(1.0, input.dragDeltaY / 160.0));
+  } else if (typeof input.throttleNorm === 'number') {
+    sim.throttleNorm = Math.max(-1.0, Math.min(1.0, input.throttleNorm));
+  }
+
+  // 2. Evaluate player horizontal drag input -> upcoming fork switch element A
+  const bx = input.branchDragX || 0;
+  if (bx <= -24 || bx >= 24) {
+    const dir = bx <= -24 ? -1 : 1;
+    for (const f of FORKS) {
+      // Can switch upcoming fork before crossing switch blades at f.start - 0.15
+      if (sim.segmentPos < f.start - 0.15) {
+        if (sim.forkChoices[f.id] !== dir) {
+          sim.forkChoices[f.id] = dir;
+          sim.switchStates[f.id] = (dir < 0) ? 'LEFT_DETOUR_LOCKED' : 'RIGHT_SHORTCUT_LOCKED';
+          sim.events.push({ type: 'SWITCH_CHANGED', forkId: f.id, dir });
+        }
+        break;
+      }
+    }
+  }
+
+  // 3. Evaluate player tap input -> Emergency Brake element state & heat accumulation
+  if (input.curveBrakeTap && sim.brakeCooldown <= 0) {
+    const eff = 1.0 - 0.55 * sim.brakeHeat;
+    sim.vSeg = Math.max(1.25, sim.vSeg - 1.85 * eff);
+    sim.throttleNorm = Math.max(-0.55, sim.throttleNorm - 0.35);
+    sim.tiltStress = Math.max(0.0, sim.tiltStress - 0.38 * eff);
+    sim.brakeHeat = Math.min(1.0, sim.brakeHeat + 0.30);
+    sim.brakeCooldown = 0.45;
+    sim.brakeClampTimer = 0.34;
+    sim.brakeState = 'EMERGENCY_CLAMPED';
+    sim.events.push({ type: 'EMERGENCY_BRAKE', eff });
+  }
+
+  sim.brakeCooldown = Math.max(0, sim.brakeCooldown - dt);
+  sim.brakeClampTimer = Math.max(0, sim.brakeClampTimer - dt);
+  if (sim.brakeClampTimer <= 0) sim.brakeState = 'RELEASED';
+  sim.brakeHeat = Math.max(0, sim.brakeHeat - 0.24 * dt);
+
+  // 4. Advance longitudinal velocity & track position
+  const targetV = 3.55 + sim.throttleNorm * 2.40; // [1.15 .. 5.95] segments/sec
+  sim.vSeg += (targetV - sim.vSeg) * 2.8 * dt;
+  const prevPos = sim.segmentPos;
+  sim.segmentPos += sim.vSeg * dt;
+
+  // 5. Propagation Chain 1 (Step A -> B): Switch State -> Detour Cargo Pickup -> Center of Gravity Rise
+  let cIdx = 0;
+  for (const f of FORKS) {
+    for (const cSeg of f.cargoSegs) {
+      if (sim.switchStates[f.id] === 'LEFT_DETOUR_LOCKED' && !sim.collectedCargo.has(cIdx)) {
+        if (prevPos <= cSeg && sim.segmentPos + 0.25 >= cSeg && Math.abs(sim.segmentPos - cSeg) < 0.65) {
+          sim.collectedCargo.add(cIdx);
+          sim.cargoStates[cIdx] = 'STACKED';
+          sim.cargoCount += 1;
+          sim.cogHeight = 0.65 + sim.cargoCount * 0.20;
+          sim.cargoSwayVel += (Math.random() > 0.5 ? 1 : -1) * 1.6;
+          sim.events.push({ type: 'CARGO_COLLECTED', cargoIndex: cIdx, count: sim.cargoCount });
+        }
+      }
+      cIdx++;
+    }
+  }
+
+  // 6. Propagation Chain 2 (Step A -> B): Cart Passage & Stage Speed -> Segment Tremor -> Domino Collapse Wave
+  const stageIdx = getStageIndex(sim.segmentPos);
+  const baseCollapseRates = [2.35, 2.85, 3.25];
+  const gap = sim.segmentPos - sim.collapseFront;
+  const catchup = (sim.time > 0.8) ? Math.min(0.65, Math.max(0, (gap - 8.5) * 0.14)) : 0;
+  sim.collapseSpeed = (sim.time < 0.7) ? 0.8 : (baseCollapseRates[stageIdx] + catchup);
+  sim.collapseFront += sim.collapseSpeed * dt;
+
+  // Update discrete 100 longitudinal interval states via domino propagation
+  const passedIdx = Math.min(SPEC_COUNTS.LONGITUDINAL_INTERVALS - 1, Math.floor(sim.segmentPos - 0.4));
+  const collapseIdx = Math.floor(sim.collapseFront);
+  for (let i = 0; i < SPEC_COUNTS.LONGITUDINAL_INTERVALS; i++) {
+    const prevState = sim.segmentStates[i];
+    if (i <= collapseIdx) {
+      if (prevState !== 'FALLING') {
+        sim.segmentStates[i] = 'FALLING';
+        sim.events.push({ type: 'SEGMENT_FELL', segIndex: i });
+        // Domino trigger: falling segment i forces i+1 into SHAKING immediately
+        if (i + 1 < SPEC_COUNTS.LONGITUDINAL_INTERVALS && sim.segmentStates[i + 1] === 'INTACT') {
+          sim.segmentStates[i + 1] = 'SHAKING';
+        }
+      }
+    } else if (i <= collapseIdx + 2 || (i <= passedIdx && i <= collapseIdx + 4)) {
+      if (prevState === 'INTACT' || prevState === 'PRE_TREMOR') {
+        sim.segmentStates[i] = 'SHAKING';
+      }
+    } else if (i <= passedIdx) {
+      if (prevState === 'INTACT') {
+        sim.segmentStates[i] = 'PRE_TREMOR';
+      }
+    }
+  }
+
+  // Rear resonance vibration when collapse wave is dangerously close (< 4 segments behind)
+  sim.rearTremorIntensity = gap < 4.2 ? Math.min(1.0, (4.2 - gap) / 3.8) : 0.0;
+
+  // 7. Propagation Chain 1 (Step B -> C): Speed + Curvature + Cargo CoG -> Suspension Critical Tilt -> Derailment
+  sim.curvNow = getGeomCurvature(sim.segmentPos, sim.forkChoices);
+  const absCurv = Math.abs(sim.curvNow);
+  const cargoFactor = 1.0 + sim.cargoCount * 0.085;
+  sim.loadRatio = Math.pow(sim.vSeg / 4.10, 2) * absCurv * cargoFactor;
+
+  const targetRoll = absCurv > 0.001
+    ? Math.sign(sim.curvNow) * Math.min(0.78, sim.loadRatio * 0.38)
+    : 0.0;
+  sim.rollAngle += (targetRoll - sim.rollAngle) * 7.0 * dt;
+
+  // Elastic cargo stack pendulum inertia amplified by cargo height
+  const swayTarget = sim.rollAngle * (1.15 + sim.cargoCount * 0.08);
+  sim.cargoSwayVel += ((swayTarget - sim.cargoSwayAngle) * 26.0 - sim.cargoSwayVel * 5.2) * dt;
+  sim.cargoSwayAngle += sim.cargoSwayVel * dt;
+
+  if (sim.loadRatio > 1.05) {
+    sim.suspensionState = 'TILTING_CRITICAL';
+    sim.tiltStress += (sim.loadRatio - 1.0) * 1.15 * dt;
+    sim.brakeHeat = Math.min(1.0, sim.brakeHeat + 0.16 * dt);
+  } else {
+    sim.suspensionState = 'STABLE';
+    sim.tiltStress = Math.max(0.0, sim.tiltStress - 0.90 * dt);
+  }
+
+  sim.time += dt;
+
+  // 8. Exclusive Terminal State Evaluations (No auto-rescue, 4 structurally distinct states)
+  if (sim.tiltStress >= 1.0 && Math.abs(sim.rollAngle) >= 0.46) {
+    sim.terminalState = TERMINAL_STATES.FAIL_CURVE_DERAIL;
+    sim.suspensionState = 'DERAILED';
+    sim.physicsMode = 'OVERTURNED_WHEELS_SPINNING';
+    for (let k = 0; k < SPEC_COUNTS.CARGO_ITEMS; k++) {
+      if (sim.cargoStates[k] === 'STACKED') sim.cargoStates[k] = 'SCATTERED';
+    }
+    sim.nextAllowedOps = ['TAP_SPIN_OVERTURNED_WHEELS', 'TAP_REPLAY'];
+    sim.events.push({ type: 'TERMINAL', state: sim.terminalState });
+  } else if (sim.collapseFront >= sim.segmentPos - 0.35 && sim.segmentPos < STATION_GOAL_SEGMENT) {
+    sim.terminalState = TERMINAL_STATES.FAIL_COLLAPSE_DROP;
+    sim.physicsMode = 'PARACHUTE_SUSPENDED';
+    sim.nextAllowedOps = ['DRAG_SWING_PARACHUTE', 'TAP_REPLAY'];
+    sim.events.push({ type: 'TERMINAL', state: sim.terminalState });
+  } else if (sim.segmentPos >= STATION_GOAL_SEGMENT) {
+    if (sim.cargoCount >= 5) {
+      sim.terminalState = TERMINAL_STATES.CLEAR_CARGO_JACKPOT;
+      sim.physicsMode = 'PARKED_STATION_JACKPOT';
+      sim.stationCraneState = 'ACTIVE_INTERACTIVE';
+      for (let k = 0; k < SPEC_COUNTS.CARGO_ITEMS; k++) {
+        if (sim.cargoStates[k] === 'STACKED') sim.cargoStates[k] = 'SHOWCASED';
+      }
+      sim.nextAllowedOps = ['DRAG_ROTATE_CRANE_SHOWCASE', 'TAP_FIRE_CONFETTI_CANNON', 'TAP_REPLAY'];
+    } else {
+      sim.terminalState = TERMINAL_STATES.CLEAR_LIGHT_ESCAPE;
+      sim.physicsMode = 'PARKED_STATION_LIGHT';
+      sim.stationCraneState = 'LOCKED_IDLE';
+      sim.nextAllowedOps = ['TAP_RING_STATION_BELL', 'TAP_REPLAY'];
+    }
+    sim.events.push({ type: 'TERMINAL', state: sim.terminalState });
+  }
+
+  return sim;
+}
+
+// ============================================================================
+// Deterministic Verification Assertion Runner (完了条件4の自動検証アサーション)
+// ============================================================================
+function runVerificationAssertions() {
+  const dt = 1 / 60;
+  const runCase = (policyFn) => {
+    const s = createSimState();
+    for (let step = 0; step < 3600; step++) {
+      if (s.terminalState !== null) break;
+      stepSimCore(s, policyFn(s), dt);
+    }
+    return s;
+  };
+
+  // Case 1 (有効入力範囲下限側: 下ドラッグ減速維持 dragDeltaY = -140px / 右分岐 +60px)
+  const c1 = runCase(() => ({ dragDeltaY: -140, branchDragX: 60, curveBrakeTap: false }));
+
+  // Case 2 (有効入力範囲上限側: 上ドラッグ最大加速維持 dragDeltaY = +160px / 左寄り道分岐 -80px / ブレーキ無操作)
+  const c2 = runCase(() => ({ dragDeltaY: 160, branchDragX: -80, curveBrakeTap: false }));
+
+  // Case 3 (有効入力範囲中央巡航 + 急カーブ手前減速＆タップブレーキ + 左寄り道分岐 -80px)
+  const c3 = runCase((s) => {
+    const cn = Math.abs(getGeomCurvature(s.segmentPos, s.forkChoices));
+    const ca = Math.abs(getGeomCurvature(s.segmentPos + 2.0, s.forkChoices));
+    const cm = Math.max(cn, ca);
+    const tap = (ca > 0.65 && s.vSeg > 3.6 && s.cargoCount >= 3);
+    const dy = (cm > 0.62) ? -42 : 74;
+    return { dragDeltaY: dy, branchDragX: -80, curveBrakeTap: tap };
+  });
+
+  // Case 4 (有効入力範囲中央巡航 dragDeltaY = +50px + 右近道分岐 +80px)
+  const c4 = runCase(() => ({ dragDeltaY: 50, branchDragX: 80, curveBrakeTap: false }));
+
+  console.assert(
+    c1.terminalState === TERMINAL_STATES.FAIL_COLLAPSE_DROP && c1.physicsMode === 'PARACHUTE_SUSPENDED',
+    'Verification Case 1 Failed', c1
+  );
+  console.assert(
+    c2.terminalState === TERMINAL_STATES.FAIL_CURVE_DERAIL && c2.physicsMode === 'OVERTURNED_WHEELS_SPINNING',
+    'Verification Case 2 Failed', c2
+  );
+  console.assert(
+    c3.terminalState === TERMINAL_STATES.CLEAR_CARGO_JACKPOT && c3.cargoCount === 12 && c3.stationCraneState === 'ACTIVE_INTERACTIVE',
+    'Verification Case 3 Failed', c3
+  );
+  console.assert(
+    c4.terminalState === TERMINAL_STATES.CLEAR_LIGHT_ESCAPE && c4.cargoCount === 0 && c4.stationCraneState === 'LOCKED_IDLE',
+    'Verification Case 4 Failed', c4
+  );
+
+  const report = [
+    {
+      caseId: 1,
+      concreteInput: { dragDeltaY: -140, throttleNorm: -0.875, branchDragX: 60, curveBrakeTap: false },
+      conditionExpr: 'collapseFront >= segmentPos - 0.35 && segmentPos < 100.0',
+      terminalStateId: c1.terminalState,
+      structuralChange: {
+        physicsMode: c1.physicsMode,
+        visibleProps: '3D striped parachute + spinning brass propeller balloon deployed; track beneath vanished',
+        nextAllowedOps: c1.nextAllowedOps
+      }
+    },
+    {
+      caseId: 2,
+      concreteInput: { dragDeltaY: 160, throttleNorm: 1.0, branchDragX: -80, curveBrakeTap: false },
+      conditionExpr: 'tiltStress >= 1.0 && Math.abs(rollAngle) >= 0.46',
+      terminalStateId: c2.terminalState,
+      structuralChange: {
+        physicsMode: c2.physicsMode,
+        visibleProps: '3D golden haystack + 5 orbiting dizzy stars spawned; cart overturned; stacked cargo scattered ballistically',
+        nextAllowedOps: c2.nextAllowedOps
+      }
+    },
+    {
+      caseId: 3,
+      concreteInput: { dragDeltaY_straight: 74, dragDeltaY_curve: -42, branchDragX: -80, curveBrakeTap: true },
+      conditionExpr: 'segmentPos >= 100.0 && cargoCount >= 5',
+      terminalStateId: c3.terminalState,
+      cargoDelivered: c3.cargoCount,
+      structuralChange: {
+        physicsMode: c3.physicsMode,
+        stationCraneState: c3.stationCraneState,
+        visibleProps: 'Giant 3D station crane unlocked + golden pedestal cargo tower + 4 gold banners + 80 3D confetti',
+        nextAllowedOps: c3.nextAllowedOps
+      }
+    },
+    {
+      caseId: 4,
+      concreteInput: { dragDeltaY: 50, throttleNorm: 0.3125, branchDragX: 80, curveBrakeTap: false },
+      conditionExpr: 'segmentPos >= 100.0 && cargoCount < 5',
+      terminalStateId: c4.terminalState,
+      cargoDelivered: c4.cargoCount,
+      structuralChange: {
+        physicsMode: c4.physicsMode,
+        stationCraneState: c4.stationCraneState,
+        visibleProps: '2 emerald safety arrival flags raised + interactive brass station bell arch; giant crane remains locked',
+        nextAllowedOps: c4.nextAllowedOps
+      }
+    }
+  ];
+  window.__VERIFICATION_REPORT__ = report;
+  return report;
+}
+
+runVerificationAssertions();
+
+// ============================================================================
+// Web Audio Synthesized Comedic Sound Engine (Zero external assets)
+// ============================================================================
+class ComicalSoundEngine {
+  constructor() {
+    this.ctx = null;
+    this.enabled = true;
+    this.clackAccum = 0;
+  }
+  unlock() {
+    if (!this.enabled) return;
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) this.ctx = new AC();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  }
+  toggle() {
+    this.enabled = !this.enabled;
+    if (this.enabled) this.unlock();
+    return this.enabled;
+  }
+  playTone(freqStart, freqEnd, dur, type = 'triangle', vol = 0.14, delay = 0) {
+    if (!this.enabled || !this.ctx) return;
+    const now = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freqStart, now);
+    if (freqEnd !== freqStart) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(25, freqEnd), now + dur);
+    }
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(vol, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+  playRailClack(vSeg, stress, dt) {
+    if (!this.enabled || !this.ctx || vSeg < 0.2) return;
+    this.clackAccum += vSeg * dt * 2.1;
+    if (this.clackAccum >= 1.0) {
+      this.clackAccum -= 1.0;
+      const pitch = 110 + vSeg * 24 + (stress > 0.3 ? 90 : 0);
+      this.playTone(pitch, pitch * 0.65, 0.045, 'square', 0.045);
+      if (stress > 0.45) {
+        this.playTone(980, 1340, 0.06, 'sawtooth', 0.035 * stress);
+      }
+    }
+  }
+  playSwitchClunk(dir) {
+    this.playTone(dir < 0 ? 320 : 260, dir < 0 ? 520 : 410, 0.11, 'square', 0.11);
+    this.playTone(150, 95, 0.08, 'triangle', 0.15);
+  }
+  playCargoPop(count) {
+    const base = 360 + count * 42;
+    this.playTone(base, base * 1.45, 0.14, 'sine', 0.16);
+    this.playTone(base * 1.5, base * 2.0, 0.12, 'triangle', 0.11, 0.05);
+  }
+  playBrakeScreech() {
+    this.playTone(1450, 620, 0.22, 'sawtooth', 0.09);
+    this.playTone(220, 110, 0.18, 'square', 0.10);
+  }
+  playSegmentPlop() {
+    const f = 260 + Math.random() * 120;
+    this.playTone(f, f * 0.45, 0.16, 'triangle', 0.055);
+  }
+  playCollapseParachute() {
+    this.playTone(520, 170, 0.55, 'sine', 0.16);
+    this.playTone(240, 440, 0.24, 'triangle', 0.15, 0.42);
+  }
+  playDerailBoing() {
+    this.playTone(180, 540, 0.18, 'sawtooth', 0.14);
+    this.playTone(480, 210, 0.36, 'sine', 0.16, 0.15);
+    this.playTone(620, 780, 0.22, 'triangle', 0.11, 0.35);
+  }
+  playStationFanfare(isJackpot) {
+    const notes = isJackpot ? [523, 659, 784, 1046, 1318] : [440, 554, 659, 880];
+    notes.forEach((n, idx) => {
+      this.playTone(n, n * 1.01, 0.28, 'triangle', 0.15, idx * 0.11);
+    });
+  }
+  playBellDing() {
+    this.playTone(880, 876, 0.65, 'sine', 0.18);
+    this.playTone(1760, 1750, 0.42, 'sine', 0.08);
+  }
+}
+const sound = new ComicalSoundEngine();
+
+// ============================================================================
+// Three.js True 3D Renderer, ACES ToneMapping, PMREM IBL & Dynamic Shadows
+// ============================================================================
+const container = document.getElementById('scene-container');
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x7cc9f2);
+scene.fog = new THREE.FogExp2(0x9bd7f5, 0.0042);
+
+// PerspectiveCamera (True 3D perspective camera that travels dynamically through the mountain world)
+const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.3, 680);
+
+// Build Procedural Studio/Mountain Sky Environment Map for True PBR Reflections
+{
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0x87ceeb);
+  const skyDome = new THREE.Mesh(
+    new THREE.SphereGeometry(40, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0x9be0ff, side: THREE.BackSide })
+  );
+  envScene.add(skyDome);
+  const groundBounce = new THREE.Mesh(
+    new THREE.CylinderGeometry(38, 38, 12, 16),
+    new THREE.MeshBasicMaterial({ color: 0xc98b5b, side: THREE.BackSide })
+  );
+  groundBounce.position.y = -14;
+  envScene.add(groundBounce);
+  const sunDisc = new THREE.Mesh(
+    new THREE.SphereGeometry(5, 12, 12),
+    new THREE.MeshBasicMaterial({ color: 0xfff5cc })
+  );
+  sunDisc.position.set(18, 26, -15);
+  envScene.add(sunDisc);
+  scene.environment = pmrem.fromScene(envScene, 0.04).texture;
+  pmrem.dispose();
+}
+
+// Ambient Hemisphere Light + Shadow-Casting Directional Sun Light
+const hemiLight = new THREE.HemisphereLight(0xdff4ff, 0x9c6b43, 0.95);
+scene.add(hemiLight);
+
+const sunLight = new THREE.DirectionalLight(0xfff4d8, 2.25);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.width = 2048;
+sunLight.shadow.mapSize.height = 2048;
+sunLight.shadow.camera.near = 4;
+sunLight.shadow.camera.far = 150;
+const dShadow = 36;
+sunLight.shadow.camera.left = -dShadow;
+sunLight.shadow.camera.right = dShadow;
+sunLight.shadow.camera.top = dShadow;
+sunLight.shadow.camera.bottom = -dShadow;
+sunLight.shadow.bias = -0.0005;
+scene.add(sunLight);
+scene.add(sunLight.target);
+
+// ============================================================================
+// Shared PBR Materials
+// ============================================================================
+const MATS = {
+  steelRail: new THREE.MeshStandardMaterial({ color: 0xd0d7de, metalness: 0.88, roughness: 0.22 }),
+  woodSleeper: new THREE.MeshStandardMaterial({ color: 0x7c4d2b, metalness: 0.06, roughness: 0.82 }),
+  trestleWood: new THREE.MeshStandardMaterial({ color: 0x935d36, metalness: 0.05, roughness: 0.85 }),
+  cartIron: new THREE.MeshStandardMaterial({ color: 0x2f3e4e, metalness: 0.72, roughness: 0.36 }),
+  cartBrass: new THREE.MeshStandardMaterial({ color: 0xf4b942, metalness: 0.85, roughness: 0.24 }),
+  brakeRed: new THREE.MeshStandardMaterial({ color: 0xe63946, metalness: 0.35, roughness: 0.45 }),
+  crateWood: new THREE.MeshStandardMaterial({ color: 0xd88c3a, metalness: 0.10, roughness: 0.72 }),
+  crateBand: new THREE.MeshStandardMaterial({ color: 0x4a2c11, metalness: 0.4, roughness: 0.6 }),
+  barrelOak: new THREE.MeshStandardMaterial({ color: 0xa45a2a, metalness: 0.12, roughness: 0.7 }),
+  crystalCyan: new THREE.MeshStandardMaterial({ color: 0x38f9d7, emissive: 0x00a896, emissiveIntensity: 0.55, metalness: 0.3, roughness: 0.15 }),
+  goldChest: new THREE.MeshStandardMaterial({ color: 0xffd166, emissive: 0xb57c00, emissiveIntensity: 0.22, metalness: 0.9, roughness: 0.18 }),
+  cliffGreen: new THREE.MeshStandardMaterial({ color: 0x5c9e57, roughness: 0.9, metalness: 0.02, flatShading: true }),
+  cliffRock: new THREE.MeshStandardMaterial({ color: 0xb86b43, roughness: 0.88, metalness: 0.04, flatShading: true }),
+  gorgeRed: new THREE.MeshStandardMaterial({ color: 0xa44a2f, roughness: 0.86, metalness: 0.05, flatShading: true }),
+  pineLeaf: new THREE.MeshStandardMaterial({ color: 0x2d7d46, roughness: 0.82, flatShading: true }),
+  riverWater: new THREE.MeshStandardMaterial({ color: 0x2ec4b6, metalness: 0.35, roughness: 0.16 }),
+  cloudWhite: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, metalness: 0.0 }),
+  stationStone: new THREE.MeshStandardMaterial({ color: 0xd8cfc2, roughness: 0.8, metalness: 0.08 }),
+  stationRoof: new THREE.MeshStandardMaterial({ color: 0xd64545, roughness: 0.65, metalness: 0.12 }),
+  helmetYellow: new THREE.MeshStandardMaterial({ color: 0xffbe0b, roughness: 0.3, metalness: 0.18 }),
+  riderSuit: new THREE.MeshStandardMaterial({ color: 0x3a86ff, roughness: 0.6, metalness: 0.1 }),
+  riderSkin: new THREE.MeshStandardMaterial({ color: 0xffd6a5, roughness: 0.65, metalness: 0.05 }),
+  hayGold: new THREE.MeshStandardMaterial({ color: 0xf3c65f, roughness: 0.92, flatShading: true }),
+  paraRed: new THREE.MeshStandardMaterial({ color: 0xff4d4d, roughness: 0.55, side: THREE.DoubleSide }),
+  paraWhite: new THREE.MeshStandardMaterial({ color: 0xfff8eb, roughness: 0.55, side: THREE.DoubleSide }),
+  glowGold: new THREE.MeshStandardMaterial({ color: 0xffd166, emissive: 0xffaa00, emissiveIntensity: 0.7, roughness: 0.25 }),
+  glowMint: new THREE.MeshStandardMaterial({ color: 0x56cfe1, emissive: 0x2ec4b6, emissiveIntensity: 0.7, roughness: 0.25 }),
+  dimSign: new THREE.MeshStandardMaterial({ color: 0x52606d, roughness: 0.8 })
+};
+
+// ============================================================================
+// Build Real 3D Mountain World, Canyon Cliffs, River & 90 Environment Props
+// ============================================================================
+const worldGroup = new THREE.Group();
+scene.add(worldGroup);
+
+// Sparkling Turquoise Valley River Mesh at Y = -25m
+const riverGeo = new THREE.PlaneGeometry(520, 760, 28, 40);
+riverGeo.rotateX(-Math.PI / 2);
+const riverPos = riverGeo.attributes.position;
+for (let i = 0; i < riverPos.count; i++) {
+  riverPos.setY(i, Math.sin(i * 0.7) * 0.35);
+}
+riverGeo.computeVertexNormals();
+const riverMesh = new THREE.Mesh(riverGeo, MATS.riverWater);
+riverMesh.position.set(0, -25, -220);
+worldGroup.add(riverMesh);
+
+// Sculpted Left & Right 3D Mountain Cliff Ranges along Stages 1 & 2, opening into wide gorge at Stage 3
+function buildMountainBanks() {
+  const bankGroup = new THREE.Group();
+  const blockGeo = new THREE.DodecahedronGeometry(1, 0);
+  for (let s = -2; s <= 110; s += 3.0) {
+    const sp = sampleSpine(s);
+    const rx = Math.cos(sp.theta);
+    const rz = Math.sin(sp.theta);
+    const isStage1 = s < 30;
+    const isStage2 = s >= 30 && s < 66;
+    const isStation = s >= 97;
+
+    if (isStage1 || isStage2 || isStation) {
+      const mat = isStage1 ? MATS.cliffGreen : (isStation ? MATS.cliffGreen : MATS.gorgeRed);
+      for (const side of [-1, 1]) {
+        const dist = (side < 0 ? 18.5 : 15.0) + Math.sin(s * 0.43 + side) * 2.5;
+        const cliff = new THREE.Mesh(blockGeo, mat);
+        const hScale = isStage2 ? 24 : 18;
+        cliff.scale.set(9.5, hScale, 9.5);
+        cliff.position.set(
+          sp.x + rx * side * dist,
+          sp.y - 6 + (isStage2 ? 5 : 1),
+          sp.z + rz * side * dist
+        );
+        cliff.rotation.set(s * 0.11, s * 0.3, side * 0.2);
+        cliff.receiveShadow = true;
+        bankGroup.add(cliff);
+      }
+    }
+  }
+  // Opposite-shore broad mountain plateau beneath station (s = 98..112)
+  const stPose = sampleSpine(104);
+  const plateau = new THREE.Mesh(new THREE.CylinderGeometry(28, 38, 46, 14), MATS.cliffRock);
+  plateau.position.set(stPose.x, stPose.y - 23.5, stPose.z);
+  plateau.receiveShadow = true;
+  bankGroup.add(plateau);
+  worldGroup.add(bankGroup);
+}
+buildMountainBanks();
+
+// Build exact 90 3D Environment Props (36 Pine Trees + 34 Gorge Spires/Arches + 20 Bridge Towers & Boulders)
+const envProps = [];
+{
+  const trunkGeo = new THREE.CylinderGeometry(0.28, 0.42, 2.2, 6);
+  const coneGeo = new THREE.ConeGeometry(1.7, 3.4, 7);
+  // 36 Pine Trees (Stage 1 & Opposite-Shore Station)
+  for (let i = 0; i < 36; i++) {
+    const s = (i < 28) ? (i * 1.05) : (98 + (i - 28) * 1.2);
+    const sp = sampleSpine(s);
+    const side = (i % 2 === 0) ? -1 : 1;
+    const dist = (side < 0 ? 13.5 : 10.5) + (i % 3) * 2.2;
+    const tree = new THREE.Group();
+    const trunk = new THREE.Mesh(trunkGeo, MATS.woodSleeper);
+    trunk.position.y = 1.1;
+    const c1 = new THREE.Mesh(coneGeo, MATS.pineLeaf);
+    c1.position.y = 3.1;
+    const c2 = new THREE.Mesh(coneGeo, MATS.pineLeaf);
+    c2.scale.setScalar(0.76);
+    c2.position.y = 4.9;
+    tree.add(trunk, c1, c2);
+    const rx = Math.cos(sp.theta), rz = Math.sin(sp.theta);
+    tree.position.set(sp.x + rx * side * dist, sp.y - 1.2, sp.z + rz * side * dist);
+    const sc = 0.85 + (i % 4) * 0.16;
+    tree.scale.setScalar(sc);
+    worldGroup.add(tree);
+    envProps.push(tree);
+  }
+
+  // 34 Red-Rock Spires & Canyon Arches (Stage 2: s = 30..65)
+  const spireGeo = new THREE.ConeGeometry(2.6, 16, 6);
+  for (let i = 0; i < 34; i++) {
+    const s = 30.5 + i * 1.03;
+    const sp = sampleSpine(s);
+    const side = (i % 2 === 0) ? -1 : 1;
+    const dist = (side < 0 ? 14.2 : 10.2) + (i % 3) * 1.8;
+    const rx = Math.cos(sp.theta), rz = Math.sin(sp.theta);
+    const spire = new THREE.Mesh(spireGeo, MATS.gorgeRed);
+    spire.position.set(sp.x + rx * side * dist, sp.y + 1.0, sp.z + rz * side * dist);
+    spire.scale.set(1 + (i % 3) * 0.3, 1.1 + (i % 2) * 0.4, 1);
+    spire.rotation.y = i * 0.7;
+    worldGroup.add(spire);
+    envProps.push(spire);
+  }
+
+  // 20 Suspension Bridge Towers & Deep Valley Rock Pillars (Stage 3: s = 66..97)
+  const pillarGeo = new THREE.BoxGeometry(1.3, 32, 1.3);
+  const crossBeamGeo = new THREE.BoxGeometry(14, 1.2, 1.2);
+  const towerSegs = [67, 73, 86, 95];
+  for (let i = 0; i < 20; i++) {
+    if (i < 4) {
+      const s = towerSegs[i];
+      const sp = sampleSpine(s);
+      const tower = new THREE.Group();
+      const leftP = new THREE.Mesh(pillarGeo, MATS.trestleWood);
+      leftP.position.set(-5.8, -4, 0);
+      const rightP = new THREE.Mesh(pillarGeo, MATS.trestleWood);
+      rightP.position.set(5.8, -4, 0);
+      const topB = new THREE.Mesh(crossBeamGeo, MATS.trestleWood);
+      topB.position.set(0, 10.5, 0);
+      tower.add(leftP, rightP, topB);
+      tower.position.set(sp.x, sp.y, sp.z);
+      tower.rotation.y = -sp.theta;
+      worldGroup.add(tower);
+      envProps.push(tower);
+    } else {
+      const s = 66 + (i - 4) * 2.1;
+      const sp = sampleSpine(s);
+      const side = (i % 2 === 0) ? -1 : 1;
+      const dist = 16 + (i % 5) * 4.5;
+      const rx = Math.cos(sp.theta), rz = Math.sin(sp.theta);
+      const rock = new THREE.Mesh(spireGeo, MATS.cliffRock);
+      rock.scale.set(2.2, 2.4, 2.2);
+      rock.position.set(sp.x + rx * side * dist, -14, sp.z + rz * side * dist);
+      worldGroup.add(rock);
+      envProps.push(rock);
+    }
+  }
+}
+console.assert(envProps.length === SPEC_COUNTS.ENV_PROPS, 'ENV_PROPS count mismatch');
+
+// 18 Fluffy 3D Cloud Clusters
+const cloudClusters = [];
+{
+  const puffGeo = new THREE.SphereGeometry(3.2, 10, 8);
+  for (let i = 0; i < SPEC_COUNTS.CLOUDS; i++) {
+    const cg = new THREE.Group();
+    for (let k = 0; k < 3; k++) {
+      const m = new THREE.Mesh(puffGeo, MATS.cloudWhite);
+      m.position.set((k - 1) * 3.1, (k === 1 ? 1.1 : 0), (k % 2) * 0.9);
+      m.scale.setScalar(k === 1 ? 1.25 : 0.92);
+      cg.add(m);
+    }
+    cg.position.set(
+      (i % 2 === 0 ? -1 : 1) * (32 + (i % 4) * 18),
+      42 + (i % 3) * 8,
+      -i * 26
+    );
+    worldGroup.add(cg);
+    cloudClusters.push(cg);
+  }
+}
+
+// ============================================================================
+// Build Exact 152 Real 3D Railway Track Segments (144 Collapsible + 8 Station)
+// ============================================================================
+const sharedRailGeo = new THREE.BoxGeometry(0.14, 0.20, SEG_LEN + 0.14);
+const sharedSleeperGeo = new THREE.BoxGeometry(2.35, 0.16, 0.42);
+const sharedBeamGeo = new THREE.BoxGeometry(1.75, 0.28, SEG_LEN);
+const sharedStrutGeo = new THREE.CylinderGeometry(0.20, 0.26, 7.5, 6);
+
+function createRailSegmentMesh(isStation = false) {
+  const g = new THREE.Group();
+  const railL = new THREE.Mesh(sharedRailGeo, MATS.steelRail);
+  railL.position.set(-0.74, 0.18, 0);
+  railL.castShadow = true;
+  railL.receiveShadow = true;
+
+  const railR = new THREE.Mesh(sharedRailGeo, MATS.steelRail);
+  railR.position.set(0.74, 0.18, 0);
+  railR.castShadow = true;
+  railR.receiveShadow = true;
+
+  g.add(railL, railR);
+
+  for (const zOff of [-1.4, 0.0, 1.4]) {
+    const sl = new THREE.Mesh(sharedSleeperGeo, MATS.woodSleeper);
+    sl.position.set(0, 0.02, zOff);
+    sl.receiveShadow = true;
+    sl.castShadow = true;
+    g.add(sl);
+  }
+
+  const underBeam = new THREE.Mesh(sharedBeamGeo, MATS.trestleWood);
+  underBeam.position.set(0, -0.22, 0);
+  g.add(underBeam);
+
+  if (!isStation) {
+    const strut = new THREE.Mesh(sharedStrutGeo, MATS.trestleWood);
+    strut.position.set(0, -4.0, 0);
+    g.add(strut);
+  }
+  return g;
+}
+
+const collapsibleSegments = []; // Will contain exact 144 entries
+const segmentsByInterval = Array.from({ length: SPEC_COUNTS.LONGITUDINAL_INTERVALS }, () => []);
+const stationSegments = [];     // Will contain exact 8 entries
+
+function isInsideFork(segIdx) {
+  for (const f of FORKS) {
+    if (segIdx >= f.start && segIdx < f.end) return f;
+  }
+  return null;
+}
+
+for (let idx = 0; idx < SPEC_COUNTS.LONGITUDINAL_INTERVALS; idx++) {
+  const sCenter = idx + 0.5;
+  const fork = isInsideFork(idx);
+  const branches = fork ? [-1, 1] : [null];
+  for (const br of branches) {
+    const pose = sampleTrackPose(sCenter, [1, 1, 1, 1], br);
+    const mesh = createRailSegmentMesh(false);
+    mesh.position.set(pose.x, pose.y, pose.z);
+    mesh.rotation.order = 'YXZ';
+    mesh.rotation.y = -pose.yaw;
+    mesh.rotation.x = pose.pitch;
+    scene.add(mesh);
+
+    const rec = {
+      intervalIdx: idx,
+      branch: br,
+      mesh,
+      baseX: pose.x,
+      baseY: pose.y,
+      baseZ: pose.z,
+      baseRotX: pose.pitch,
+      baseRotY: -pose.yaw,
+      visualState: 'INTACT',
+      fallVelY: 0,
+      fallRotVelX: (Math.random() - 0.5) * 3.8,
+      fallRotVelZ: (Math.random() > 0.5 ? 1 : -1) * (2.2 + Math.random() * 2.0),
+      driftX: (Math.random() - 0.5) * 2.8
+    };
+    collapsibleSegments.push(rec);
+    segmentsByInterval[idx].push(rec);
+  }
+}
+
+for (let idx = 100; idx < 100 + SPEC_COUNTS.STATION_RAIL_MESHES; idx++) {
+  const pose = sampleTrackPose(idx + 0.5, [1, 1, 1, 1], null);
+  const mesh = createRailSegmentMesh(true);
+  mesh.position.set(pose.x, pose.y, pose.z);
+  mesh.rotation.order = 'YXZ';
+  mesh.rotation.y = -pose.yaw;
+  mesh.rotation.x = pose.pitch;
+  scene.add(mesh);
+  stationSegments.push(mesh);
+}
+
+console.assert(collapsibleSegments.length === SPEC_COUNTS.COLLAPSIBLE_RAIL_MESHES, '144 rail meshes mismatch', collapsibleSegments.length);
+console.assert(stationSegments.length === SPEC_COUNTS.STATION_RAIL_MESHES, '8 station rail meshes mismatch');
+
+// ============================================================================
+// Build Exact 4 Interactive 3D Railway Switch Mechanisms & Dual Signposts
+// ============================================================================
+const switchMechanisms = [];
+{
+  const bladeGeo = new THREE.BoxGeometry(0.11, 0.22, 3.6);
+  const postGeo = new THREE.CylinderGeometry(0.18, 0.22, 4.5, 8);
+  const signArmGeo = new THREE.BoxGeometry(2.1, 0.72, 0.18);
+  const chevronGeo = new THREE.ConeGeometry(0.42, 0.85, 4);
+  chevronGeo.rotateX(-Math.PI / 2);
+
+  for (const f of FORKS) {
+    const pose = sampleTrackPose(f.start, [1, 1, 1, 1], null);
+    const root = new THREE.Group();
+    root.position.set(pose.x, pose.y, pose.z);
+    root.rotation.y = -pose.yaw;
+
+    // Moving steel switch blades
+    const bladesPivot = new THREE.Group();
+    const blL = new THREE.Mesh(bladeGeo, MATS.cartBrass);
+    blL.position.set(-0.55, 0.2, -1.6);
+    const blR = new THREE.Mesh(bladeGeo, MATS.cartBrass);
+    blR.position.set(0.55, 0.2, -1.6);
+    bladesPivot.add(blL, blR);
+    root.add(bladesPivot);
+
+    // Tall 3D Dual-Arm Wooden Signpost beside the switch
+    const post = new THREE.Mesh(postGeo, MATS.woodSleeper);
+    post.position.set(2.35, 2.2, 0);
+    root.add(post);
+
+    const leftArm = new THREE.Mesh(signArmGeo, MATS.dimSign);
+    leftArm.position.set(1.2, 3.9, 0);
+    // 3D Mini Crate Emblem on Left Arm
+    const leftEmblem = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.52, 0.52), MATS.crateWood);
+    leftEmblem.position.set(0.35, 3.9, 0.22);
+    root.add(leftArm, leftEmblem);
+
+    const rightArm = new THREE.Mesh(signArmGeo, MATS.glowMint);
+    rightArm.position.set(3.5, 3.3, 0);
+    // 3D Smooth Wing/Diamond Emblem on Right Arm
+    const rightEmblem = new THREE.Mesh(new THREE.OctahedronGeometry(0.34, 0), MATS.glowMint);
+    rightEmblem.position.set(4.2, 3.3, 0.22);
+    root.add(rightArm, rightEmblem);
+
+    // Guide chevrons hovering over Left Detour vs Right Shortcut entry
+    const leftChevrons = [];
+    const rightChevrons = [];
+    for (let k = 1; k <= 3; k++) {
+      const lp = sampleTrackPose(f.start + k * 1.6, [-1, -1, -1, -1], -1);
+      const lc = new THREE.Mesh(chevronGeo, MATS.glowGold);
+      lc.position.set(lp.x, lp.y + 0.9, lp.z);
+      lc.rotation.y = -lp.yaw;
+      scene.add(lc);
+      leftChevrons.push(lc);
+
+      const rp = sampleTrackPose(f.start + k * 1.6, [1, 1, 1, 1], 1);
+      const rc = new THREE.Mesh(chevronGeo, MATS.glowMint);
+      rc.position.set(rp.x, rp.y + 0.9, rp.z);
+      rc.rotation.y = -rp.yaw;
+      scene.add(rc);
+      rightChevrons.push(rc);
+    }
+
+    scene.add(root);
+    switchMechanisms.push({
+      fork: f,
+      root,
+      bladesPivot,
+      leftArm,
+      rightArm,
+      leftChevrons,
+      rightChevrons
+    });
+  }
+}
+console.assert(switchMechanisms.length === SPEC_COUNTS.BRANCH_SWITCHES, '4 switches mismatch');
+
+// ============================================================================
+// Build Exact 12 Collectible 3D Cargo Meshes (4 Detours x 3 Items)
+// ============================================================================
+function buildCargoVisual(typeIndex) {
+  const g = new THREE.Group();
+  if (typeIndex === 0) {
+    // Banded Wooden Crate
+    const box = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.68, 0.86), MATS.crateWood);
+    box.castShadow = true;
+    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.14, 0.90), MATS.crateBand);
+    g.add(box, strap);
+  } else if (typeIndex === 1) {
+    // Brass-Hooped Oak Barrel
+    const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.46, 0.76, 12), MATS.barrelOak);
+    cyl.rotation.z = Math.PI / 2;
+    cyl.castShadow = true;
+    const h1 = new THREE.Mesh(new THREE.TorusGeometry(0.44, 0.04, 6, 14), MATS.cartBrass);
+    h1.rotation.y = Math.PI / 2;
+    h1.position.x = -0.2;
+    const h2 = h1.clone();
+    h2.position.x = 0.2;
+    g.add(cyl, h1, h2);
+  } else if (typeIndex === 2) {
+    // Glowing Cyan Crystal Ore Box
+    const base = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.44, 0.82), MATS.cartIron);
+    base.castShadow = true;
+    const gem1 = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), MATS.crystalCyan);
+    gem1.position.set(-0.16, 0.3, 0);
+    const gem2 = new THREE.Mesh(new THREE.OctahedronGeometry(0.26, 0), MATS.crystalCyan);
+    gem2.position.set(0.2, 0.26, 0.1);
+    g.add(base, gem1, gem2);
+  } else {
+    // Royal Golden Treasure Chest
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.50, 0.78), MATS.goldChest);
+    body.castShadow = true;
+    const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.39, 0.39, 0.96, 10, 1, false, 0, Math.PI), MATS.goldChest);
+    lid.rotation.z = Math.PI / 2;
+    lid.position.y = 0.25;
+    g.add(body, lid);
+  }
+  return g;
+}
+
+const trackCargoMeshes = [];
+const cargoTypesList = [0, 0, 0, 1, 1, 1, 2, 2, 1, 2, 3, 3]; // 4 crates/ore, barrels, 2 golden chests = 12 items
+{
+  const haloGeo = new THREE.TorusGeometry(0.75, 0.05, 8, 20);
+  haloGeo.rotateX(Math.PI / 2);
+  let idx = 0;
+  for (const f of FORKS) {
+    for (const cSeg of f.cargoSegs) {
+      const pose = sampleTrackPose(cSeg, [-1, -1, -1, -1], -1);
+      const holder = new THREE.Group();
+      holder.position.set(pose.x, pose.y + 0.92, pose.z);
+      const cargoMesh = buildCargoVisual(cargoTypesList[idx]);
+      const halo = new THREE.Mesh(haloGeo, MATS.glowGold);
+      halo.position.y = -0.35;
+      holder.add(cargoMesh, halo);
+      scene.add(holder);
+      trackCargoMeshes.push({
+        index: idx,
+        seg: cSeg,
+        holder,
+        cargoMesh,
+        baseY: pose.y + 0.92,
+        scatterPos: new THREE.Vector3(),
+        scatterVel: new THREE.Vector3()
+      });
+      idx++;
+    }
+  }
+}
+console.assert(trackCargoMeshes.length === SPEC_COUNTS.CARGO_ITEMS, '12 cargo items mismatch');
+
+// ============================================================================
+// Build Detailed 3D Minecart, Cute Explorer Rider, 12-Slot Cargo Stack & Props
+// ============================================================================
+const cartRoot = new THREE.Group();
+scene.add(cartRoot);
+
+const cartTiltPivot = new THREE.Group(); // Pivots around rail level for realistic outer wheel roll!
+cartRoot.add(cartTiltPivot);
+
+// Dynamic wheel material so emissive cherry-red glow reflects brakeHeat + tiltStress!
+const wheelMat = new THREE.MeshStandardMaterial({
+  color: 0xcfd6de,
+  metalness: 0.86,
+  roughness: 0.25,
+  emissive: new THREE.Color(0xff3300),
+  emissiveIntensity: 0.0
+});
+
+const cartWheels = [];
+const brakeShoeMeshes = [];
+{
+  const wheelGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.16, 16);
+  wheelGeo.rotateZ(Math.PI / 2);
+  const spokeGeo = new THREE.BoxGeometry(0.18, 0.56, 0.10);
+  const shoeGeo = new THREE.BoxGeometry(0.20, 0.32, 0.14);
+
+  const wheelOffsets = [
+    [-0.76, 0.36, -0.78],
+    [ 0.76, 0.36, -0.78],
+    [-0.76, 0.36,  0.78],
+    [ 0.76, 0.36,  0.78]
+  ];
+  for (const [wx, wy, wz] of wheelOffsets) {
+    const wg = new THREE.Group();
+    wg.position.set(wx, wy, wz);
+    const tire = new THREE.Mesh(wheelGeo, wheelMat);
+    tire.castShadow = true;
+    const sp = new THREE.Mesh(spokeGeo, MATS.cartBrass);
+    wg.add(tire, sp);
+    cartTiltPivot.add(wg);
+    cartWheels.push(wg);
+
+    const shoe = new THREE.Mesh(shoeGeo, MATS.brakeRed);
+    shoe.position.set(wx * 1.04, wy, wz + (wz < 0 ? -0.44 : 0.44));
+    cartTiltPivot.add(shoe);
+    brakeShoeMeshes.push({ mesh: shoe, baseZ: shoe.position.z, signZ: wz < 0 ? 1 : -1 });
+  }
+}
+
+// Cart Tub & Brass Rim & Front Lamp
+const cartBodyGroup = new THREE.Group();
+cartTiltPivot.add(cartBodyGroup);
+{
+  const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.22, 2.30), MATS.woodSleeper);
+  chassis.position.y = 0.48;
+  chassis.castShadow = true;
+
+  const tub = new THREE.Mesh(new THREE.BoxGeometry(1.64, 0.92, 2.36), MATS.cartIron);
+  tub.position.y = 1.02;
+  tub.castShadow = true;
+  tub.receiveShadow = true;
+
+  const rim = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.14, 2.48), MATS.cartBrass);
+  rim.position.y = 1.48;
+
+  const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.26, 0.26, 12), MATS.glowGold);
+  lamp.rotation.x = Math.PI / 2;
+  lamp.position.set(0, 1.18, -1.24);
+
+  cartBodyGroup.add(chassis, tub, rim, lamp);
+}
+
+// Cute Stylized 3D Explorer Mascot Rider (Sitting in front half of cart)
+const riderGroup = new THREE.Group();
+riderGroup.position.set(0, 1.45, -0.52);
+cartBodyGroup.add(riderGroup);
+{
+  const torso = new THREE.Mesh(new THREE.SphereGeometry(0.36, 12, 10), MATS.riderSuit);
+  torso.scale.set(1, 1.15, 0.9);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.30, 12, 10), MATS.riderSkin);
+  head.position.y = 0.48;
+  const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.34, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56), MATS.helmetYellow);
+  helmet.position.y = 0.52;
+  const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.05, 14), MATS.helmetYellow);
+  brim.position.set(0, 0.52, -0.04);
+  const hLamp = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.1, 10), MATS.glowGold);
+  hLamp.rotation.x = Math.PI / 2;
+  hLamp.position.set(0, 0.63, -0.32);
+  const handL = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), MATS.helmetYellow);
+  handL.position.set(-0.42, 0.08, -0.45);
+  const handR = handL.clone();
+  handR.position.x = 0.42;
+  riderGroup.add(torso, head, helmet, brim, hLamp, handL, handR);
+}
+
+// 12-Slot 3D Cargo Stack Tower mounted on rear/center bed of cart (sways with elastic inertia!)
+const cargoTowerPivot = new THREE.Group();
+cargoTowerPivot.position.set(0, 1.54, 0.25);
+cartBodyGroup.add(cargoTowerPivot);
+
+const stackedCargoMeshes = [];
+for (let k = 0; k < SPEC_COUNTS.CARGO_ITEMS; k++) {
+  const itemMesh = buildCargoVisual(cargoTypesList[k]);
+  // Arrange in a comical towering stack (2-wide base for first 2, then towering upward!)
+  const tier = k;
+  const xJit = ((k % 2 === 0) ? -1 : 1) * 0.06;
+  itemMesh.position.set(xJit, k * 0.54 + 0.26, (k % 3 - 1) * 0.05);
+  itemMesh.rotation.y = ((k % 3) - 1) * 0.12;
+  itemMesh.visible = false;
+  cargoTowerPivot.add(itemMesh);
+  stackedCargoMeshes.push(itemMesh);
+}
+
+// Comical Terminal Props for STATE_FAIL_COLLAPSE_DROP: Red/White Striped 3D Parachute + Spinning Brass Propeller
+const parachuteGroup = new THREE.Group();
+parachuteGroup.position.set(0, 2.3, 0);
+parachuteGroup.visible = false;
+cartRoot.add(parachuteGroup);
+{
+  const segCount = 12;
+  for (let i = 0; i < segCount; i++) {
+    const a0 = (i / segCount) * Math.PI * 2;
+    const canopySeg = new THREE.Mesh(
+      new THREE.SphereGeometry(2.6, 6, 8, a0, (Math.PI * 2) / segCount, 0, Math.PI * 0.52),
+      i % 2 === 0 ? MATS.paraRed : MATS.paraWhite
+    );
+    canopySeg.position.y = 2.4;
+    parachuteGroup.add(canopySeg);
+  }
+  const cordGeo = new THREE.CylinderGeometry(0.02, 0.02, 2.8, 4);
+  for (let i = 0; i < 6; i++) {
+    const ang = (i / 6) * Math.PI * 2;
+    const cord = new THREE.Mesh(cordGeo, MATS.cloudWhite);
+    cord.position.set(Math.cos(ang) * 1.15, 1.1, Math.sin(ang) * 1.15);
+    cord.rotation.z = Math.cos(ang) * 0.42;
+    cord.rotation.x = -Math.sin(ang) * 0.42;
+    parachuteGroup.add(cord);
+  }
+  const propHub = new THREE.Group();
+  propHub.position.y = 5.15;
+  const blade1 = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.08, 0.24), MATS.cartBrass);
+  const blade2 = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.08, 2.2), MATS.cartBrass);
+  propHub.add(blade1, blade2);
+  parachuteGroup.add(propHub);
+  parachuteGroup.userData.propHub = propHub;
+}
+
+// Comical Terminal Props for STATE_FAIL_CURVE_DERAIL: Fluffy 3D Golden Haystack + 5 Orbiting Dizzy Stars
+const derailPropGroup = new THREE.Group();
+derailPropGroup.visible = false;
+scene.add(derailPropGroup);
+{
+  const hayMain = new THREE.Mesh(new THREE.DodecahedronGeometry(2.1, 1), MATS.hayGold);
+  hayMain.scale.set(1.25, 0.82, 1.15);
+  hayMain.position.y = 0.7;
+  const hayL = new THREE.Mesh(new THREE.DodecahedronGeometry(1.3, 1), MATS.hayGold);
+  hayL.position.set(-1.5, 0.5, 0.4);
+  const hayR = new THREE.Mesh(new THREE.DodecahedronGeometry(1.2, 1), MATS.hayGold);
+  hayR.position.set(1.4, 0.45, -0.3);
+  derailPropGroup.add(hayMain, hayL, hayR);
+
+  const starRing = new THREE.Group();
+  starRing.position.set(0, 2.55, 0);
+  const starGeo = new THREE.OctahedronGeometry(0.28, 0);
+  for (let i = 0; i < 5; i++) {
+    const ang = (i / 5) * Math.PI * 2;
+    const st = new THREE.Mesh(starGeo, MATS.glowGold);
+    st.position.set(Math.cos(ang) * 1.15, 0, Math.sin(ang) * 1.15);
+    starRing.add(st);
+  }
+  derailPropGroup.add(starRing);
+  derailPropGroup.userData.starRing = starRing;
+}
+
+// ============================================================================
+// Build Opposite-Shore 3D Station (s = 100..107) + Distinct End-State Structures
+// ============================================================================
+const stationGroup = new THREE.Group();
+const stPose = sampleTrackPose(103.5, [1, 1, 1, 1], null);
+stationGroup.position.set(stPose.x, stPose.y, stPose.z);
+stationGroup.rotation.y = -stPose.yaw;
+scene.add(stationGroup);
+
+// Platform Deck, Roof Canopy & Spring Buffer Stop
+{
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(11.5, 1.4, 34.0), MATS.stationStone);
+  deck.position.set(2.2, -0.72, 0);
+  deck.receiveShadow = true;
+  stationGroup.add(deck);
+
+  // Station House & Shingled Canopy on Right Platform
+  const house = new THREE.Mesh(new THREE.BoxGeometry(4.2, 4.4, 14.0), MATS.trestleWood);
+  house.position.set(5.2, 2.1, -1.0);
+  house.castShadow = true;
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(5.2, 2.8, 4), MATS.stationRoof);
+  roof.rotation.y = Math.PI / 4;
+  roof.scale.set(0.85, 1, 2.4);
+  roof.position.set(4.5, 5.5, -1.0);
+  stationGroup.add(house, roof);
+
+  // Coiled Buffer Stop at end of rails (local z = -9.5)
+  const bufFrame = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.1, 0.9), MATS.brakeRed);
+  bufFrame.position.set(0, 0.65, -10.5);
+  const spL = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.6, 10), MATS.cartBrass);
+  spL.rotation.x = Math.PI / 2;
+  spL.position.set(-0.6, 0.7, -9.9);
+  const spR = spL.clone();
+  spR.position.x = 0.6;
+  stationGroup.add(bufFrame, spL, spR);
+}
+
+// Exclusive Structure Set A: STATE_CLEAR_LIGHT_ESCAPE (Emerald Flags + Swinging Brass Bell Arch)
+const lightClearGroup = new THREE.Group();
+lightClearGroup.visible = false;
+stationGroup.add(lightClearGroup);
+let bellPivot;
+{
+  const poleGeo = new THREE.CylinderGeometry(0.1, 0.1, 5.5, 8);
+  const flagGeo = new THREE.BoxGeometry(1.6, 0.95, 0.08);
+  for (const xPos of [-2.4, 2.4]) {
+    const pole = new THREE.Mesh(poleGeo, MATS.steelRail);
+    pole.position.set(xPos, 2.75, 4.0);
+    const flag = new THREE.Mesh(flagGeo, MATS.glowMint);
+    flag.position.set(xPos + 0.8, 4.9, 4.0);
+    lightClearGroup.add(pole, flag);
+  }
+  const archBeam = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.35, 0.35), MATS.woodSleeper);
+  archBeam.position.set(0, 5.3, 4.0);
+  lightClearGroup.add(archBeam);
+
+  bellPivot = new THREE.Group();
+  bellPivot.position.set(0, 5.15, 4.0);
+  const bellCone = new THREE.Mesh(new THREE.ConeGeometry(0.62, 0.88, 14), MATS.goldChest);
+  bellCone.position.y = -0.5;
+  const clapper = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 10), MATS.cartIron);
+  clapper.position.y = -0.95;
+  bellPivot.add(bellCone, clapper);
+  lightClearGroup.add(bellPivot);
+}
+
+// Exclusive Structure Set B: STATE_CLEAR_CARGO_JACKPOT (Interactive Giant Wooden Crane + Golden Treasure Pedestal + 4 Royal Gold Banners)
+const jackpotClearGroup = new THREE.Group();
+jackpotClearGroup.visible = false;
+stationGroup.add(jackpotClearGroup);
+const cranePivot = new THREE.Group();
+cranePivot.position.set(-3.4, 0, -2.5);
+jackpotClearGroup.add(cranePivot);
+
+const showcaseCargoMeshes = [];
+{
+  // Giant Rotating Crane
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.48, 8.2, 10), MATS.trestleWood);
+  mast.position.y = 4.1;
+  const boom = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 7.2), MATS.crateWood);
+  boom.position.set(0, 7.6, 2.6);
+  boom.rotation.x = -0.24;
+  const hookCable = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.4, 6), MATS.steelRail);
+  hookCable.position.set(0, 6.4, 5.4);
+  const hookRing = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.08, 8, 14), MATS.goldChest);
+  hookRing.position.set(0, 4.6, 5.4);
+  cranePivot.add(mast, boom, hookCable, hookRing);
+
+  // Golden Pedestal Showcase right next to crane
+  const pedBase = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.7, 1.1, 16), MATS.goldChest);
+  pedBase.position.set(-3.4, 0.55, 2.9);
+  jackpotClearGroup.add(pedBase);
+
+  const pedCargoRoot = new THREE.Group();
+  pedCargoRoot.position.set(-3.4, 1.15, 2.9);
+  jackpotClearGroup.add(pedCargoRoot);
+  jackpotClearGroup.userData.pedCargoRoot = pedCargoRoot;
+
+  for (let k = 0; k < SPEC_COUNTS.CARGO_ITEMS; k++) {
+    const cm = buildCargoVisual(cargoTypesList[k]);
+    const layer = Math.floor(k / 3);
+    const slot = k % 3;
+    const ang = (slot / 3) * Math.PI * 2 + layer * 0.5;
+    const rad = Math.max(0.15, 0.72 - layer * 0.16);
+    cm.position.set(Math.cos(ang) * rad, layer * 0.62 + 0.28, Math.sin(ang) * rad);
+    cm.visible = false;
+    pedCargoRoot.add(cm);
+    showcaseCargoMeshes.push(cm);
+  }
+
+  // 4 Royal Gold Banners
+  const bPoleGeo = new THREE.CylinderGeometry(0.12, 0.12, 6.6, 8);
+  const bClothGeo = new THREE.BoxGeometry(1.4, 2.6, 0.08);
+  for (const [bx, bz] of [[-2.6, 7.5], [2.6, 7.5], [-2.6, -7.5], [2.6, -7.5]]) {
+    const bp = new THREE.Mesh(bPoleGeo, MATS.cartBrass);
+    bp.position.set(bx, 3.3, bz);
+    const bc = new THREE.Mesh(bClothGeo, MATS.glowGold);
+    bc.position.set(bx, 4.9, bz);
+    jackpotClearGroup.add(bp, bc);
+  }
+}
+
+// ============================================================================
+// Exact 3D Particle Pools: 60 Sparks, 48 Dust Puffs, 80 Confetti Plates
+// ============================================================================
+const sparkPool = [];
+{
+  const sGeo = new THREE.BoxGeometry(0.11, 0.11, 0.32);
+  const sMat = new THREE.MeshBasicMaterial({ color: 0xffbe0b });
+  for (let i = 0; i < SPEC_COUNTS.SPARK_PARTICLES; i++) {
+    const m = new THREE.Mesh(sGeo, sMat);
+    m.visible = false;
+    scene.add(m);
+    sparkPool.push({ mesh: m, life: 0, vx: 0, vy: 0, vz: 0 });
+  }
+}
+let sparkCursor = 0;
+function spawnSpark(wx, wy, wz, vx, vy, vz) {
+  const p = sparkPool[sparkCursor];
+  sparkCursor = (sparkCursor + 1) % SPEC_COUNTS.SPARK_PARTICLES;
+  p.mesh.position.set(wx, wy, wz);
+  p.vx = vx + (Math.random() - 0.5) * 4.5;
+  p.vy = vy + 1.5 + Math.random() * 4.2;
+  p.vz = vz + (Math.random() - 0.5) * 4.5;
+  p.life = 0.28 + Math.random() * 0.22;
+  p.mesh.visible = true;
+}
+
+const puffPool = [];
+{
+  const pGeo = new THREE.SphereGeometry(0.45, 8, 7);
+  const pMat = new THREE.MeshStandardMaterial({ color: 0xf4ede2, roughness: 0.95 });
+  for (let i = 0; i < SPEC_COUNTS.DUST_PUFFS; i++) {
+    const m = new THREE.Mesh(pGeo, pMat);
+    m.visible = false;
+    scene.add(m);
+    puffPool.push({ mesh: m, life: 0, maxLife: 0.7, vx: 0, vy: 0, vz: 0 });
+  }
+}
+let puffCursor = 0;
+function spawnPuff(wx, wy, wz, scale = 1.0) {
+  const p = puffPool[puffCursor];
+  puffCursor = (puffCursor + 1) % SPEC_COUNTS.DUST_PUFFS;
+  p.mesh.position.set(wx, wy, wz);
+  p.mesh.scale.setScalar(0.4 * scale);
+  p.vx = (Math.random() - 0.5) * 2.5;
+  p.vy = 1.2 + Math.random() * 2.2;
+  p.vz = (Math.random() - 0.5) * 2.5;
+  p.maxLife = 0.55 + Math.random() * 0.3;
+  p.life = p.maxLife;
+  p.mesh.visible = true;
+}
+
+const confettiPool = [];
+{
+  const cGeo = new THREE.BoxGeometry(0.28, 0.04, 0.18);
+  const palette = [0xff595e, 0xffca3a, 0x8ac926, 0x1982c4, 0xff9f1c, 0xf15bb5];
+  const mats = palette.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.4 }));
+  for (let i = 0; i < SPEC_COUNTS.CONFETTI_PIECES; i++) {
+    const m = new THREE.Mesh(cGeo, mats[i % mats.length]);
+    m.visible = false;
+    scene.add(m);
+    confettiPool.push({
+      mesh: m,
+      active: false,
+      vx: 0, vy: 0, vz: 0,
+      rx: (Math.random() - 0.5) * 9,
+      rz: (Math.random() - 0.5) * 9
+    });
+  }
+}
+function burstConfetti(cx, cy, cz) {
+  for (const c of confettiPool) {
+    c.active = true;
+    c.mesh.visible = true;
+    c.mesh.position.set(
+      cx + (Math.random() - 0.5) * 4.5,
+      cy + 2.5 + Math.random() * 3.5,
+      cz + (Math.random() - 0.5) * 4.5
+    );
+    c.vx = (Math.random() - 0.5) * 9;
+    c.vy = 4 + Math.random() * 8;
+    c.vz = (Math.random() - 0.5) * 9;
+  }
+}
+
+// ============================================================================
+// Pure Graphical Non-Verbal HUD Setup & Updaters (Zero Text)
+// ============================================================================
+const hudCollapseBar = document.getElementById('hud-collapse-bar');
+const hudCollapseHead = document.getElementById('hud-collapse-head');
+const hudCartMarker = document.getElementById('hud-cart-marker');
+const hudForkDots = document.getElementById('hud-fork-dots');
+const hudCargoSlots = document.getElementById('hud-cargo-slots');
+const hudStressFill = document.getElementById('hud-stress-fill');
+const hudHeatFill = document.getElementById('hud-heat-fill');
+const hudSafeBand = document.getElementById('hud-safe-band');
+const hudSpeedFill = document.getElementById('hud-speed-fill');
+const hudThrottleKnob = document.getElementById('hud-throttle-knob');
+const hudBrakeLamp = document.getElementById('hud-brake-lamp');
+const hudTiltNeedle = document.getElementById('hud-tilt-needle');
+const forkHud = document.getElementById('fork-hud');
+const forkLeftBadge = document.getElementById('fork-left-badge');
+const forkRightBadge = document.getElementById('fork-right-badge');
+const gestureGuide = document.getElementById('gesture-guide');
+const terminalPanel = document.getElementById('terminal-panel');
+const outcomeBadge = document.getElementById('outcome-badge');
+const subHintSvg = document.getElementById('sub-hint-svg');
+
+const forkDotEls = [];
+for (const f of FORKS) {
+  const x = 15 + (f.start / STATION_GOAL_SEGMENT) * 545;
+  const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+  poly.setAttribute('points', `${x},13 ${x + 5},23 ${x},33 ${x - 5},23`);
+  poly.setAttribute('fill', '#2ec4b6');
+  poly.setAttribute('stroke', '#ffffff');
+  poly.setAttribute('stroke-width', '1.3');
+  hudForkDots.appendChild(poly);
+  forkDotEls.push(poly);
+}
+
+const cargoPipEls = [];
+for (let i = 0; i < SPEC_COUNTS.CARGO_ITEMS; i++) {
+  const r = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  r.setAttribute('x', String(30 + i * 22.8));
+  r.setAttribute('y', '6');
+  r.setAttribute('width', '17');
+  r.setAttribute('height', '12');
+  r.setAttribute('rx', '3');
+  r.setAttribute('fill', 'rgba(255,255,255,0.16)');
+  r.setAttribute('stroke', 'rgba(255,255,255,0.38)');
+  r.setAttribute('stroke-width', '1');
+  hudCargoSlots.appendChild(r);
+  cargoPipEls.push(r);
+}
+
+function renderTerminalIcons(stateId) {
+  if (stateId === TERMINAL_STATES.FAIL_COLLAPSE_DROP) {
+    // Red-white Parachute Icon Badge + Left/Right Swing Hint
+    outcomeBadge.innerHTML = `
+      <rect x="20" y="8" width="180" height="96" rx="26" fill="rgba(38,24,38,0.82)" stroke="#ff6b6b" stroke-width="3.5"/>
+      <path d="M70,56 A40,36 0 0,1 150,56 Z" fill="#ff4d4d" stroke="#fff" stroke-width="2.5"/>
+      <path d="M95,56 A15,36 0 0,1 125,56 Z" fill="#fff8eb"/>
+      <line x1="76" y1="56" x2="102" y2="82" stroke="#fff" stroke-width="2"/>
+      <line x1="144" y1="56" x2="118" y2="82" stroke="#fff" stroke-width="2"/>
+      <rect x="97" y="80" width="26" height="14" rx="3" fill="#ffb703" stroke="#222" stroke-width="2"/>
+    `;
+    subHintSvg.innerHTML = `
+      <path d="M10,30 L50,30 M18,22 L10,30 L18,38 M42,22 L50,30 L42,38" stroke="#ffd166" stroke-width="4.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    `;
+  } else if (stateId === TERMINAL_STATES.FAIL_CURVE_DERAIL) {
+    // Haystack + Spinning Stars Badge + Tap Wheel Hint
+    outcomeBadge.innerHTML = `
+      <rect x="20" y="8" width="180" height="96" rx="26" fill="rgba(45,30,18,0.82)" stroke="#ffbe0b" stroke-width="3.5"/>
+      <path d="M58,88 Q110,34 162,88 Z" fill="#f3c65f" stroke="#c9972c" stroke-width="2.5"/>
+      <g transform="translate(110,56) rotate(158)">
+        <rect x="-18" y="-9" width="36" height="18" rx="4" fill="#3d5a80" stroke="#fff" stroke-width="2"/>
+        <circle cx="-10" cy="11" r="6" fill="#dfe6e9" stroke="#222" stroke-width="2"/>
+        <circle cx="10" cy="11" r="6" fill="#dfe6e9" stroke="#222" stroke-width="2"/>
+      </g>
+      <polygon points="80,24 83,30 90,31 85,35 86,42 80,38 74,42 75,35 70,31 77,30" fill="#ffd166"/>
+      <polygon points="140,22 143,28 150,29 145,33 146,40 140,36 134,40 135,33 130,29 137,28" fill="#ffd166"/>
+    `;
+    subHintSvg.innerHTML = `
+      <circle cx="30" cy="30" r="15" fill="none" stroke="#ffd166" stroke-width="4" stroke-dasharray="6,4"/>
+      <circle cx="30" cy="30" r="5" fill="#ffffff"/>
+    `;
+  } else if (stateId === TERMINAL_STATES.CLEAR_LIGHT_ESCAPE) {
+    // Emerald Station Flags + Brass Bell + Hint toward Left Detour Crates
+    outcomeBadge.innerHTML = `
+      <rect x="20" y="8" width="180" height="96" rx="26" fill="rgba(16,44,38,0.84)" stroke="#2ec4b6" stroke-width="3.5"/>
+      <polygon points="62,40 84,22 106,40" fill="#eb5757" stroke="#fff" stroke-width="2"/>
+      <rect x="68" y="40" width="32" height="38" rx="3" fill="#f7d794" stroke="#593c1f" stroke-width="2"/>
+      <path d="M138,34 L154,34 L160,64 L132,64 Z" fill="#ffd166" stroke="#fff" stroke-width="2"/>
+      <circle cx="146" cy="70" r="5.5" fill="#ffb703"/>
+      <path d="M126,84 L116,84 M121,79 L115,84 L121,89" stroke="#ffd166" stroke-width="3" fill="none" stroke-linecap="round"/>
+      <rect x="129" y="77" width="14" height="14" rx="2" fill="#e09f3e" stroke="#fff" stroke-width="1.5"/>
+    `;
+    subHintSvg.innerHTML = `
+      <path d="M22,18 L38,18 L43,42 L17,42 Z" fill="#ffd166" stroke="#ffffff" stroke-width="2.5"/>
+      <circle cx="30" cy="47" r="5" fill="#ffffff"/>
+    `;
+  } else if (stateId === TERMINAL_STATES.CLEAR_CARGO_JACKPOT) {
+    // Golden Crown + Stacked Treasure Mountain + Confetti Badge + Crane Rotate Hint
+    outcomeBadge.innerHTML = `
+      <rect x="16" y="8" width="188" height="96" rx="26" fill="rgba(48,32,8,0.86)" stroke="#ffd166" stroke-width="4"/>
+      <polygon points="74,48 86,22 110,38 134,22 146,48" fill="#ffd166" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/>
+      <rect x="74" y="54" width="22" height="20" rx="3" fill="#e09f3e" stroke="#fff" stroke-width="1.8"/>
+      <rect x="99" y="54" width="22" height="20" rx="3" fill="#38f9d7" stroke="#fff" stroke-width="1.8"/>
+      <rect x="124" y="54" width="22" height="20" rx="3" fill="#ffd166" stroke="#fff" stroke-width="1.8"/>
+      <rect x="86" y="75" width="48" height="16" rx="4" fill="#ffb703" stroke="#222" stroke-width="2"/>
+      <circle cx="46" cy="34" r="4" fill="#ff595e"/>
+      <circle cx="174" cy="32" r="4.5" fill="#8ac926"/>
+      <circle cx="166" cy="72" r="4" fill="#1982c4"/>
+      <circle cx="52" cy="74" r="4" fill="#f15bb5"/>
+    `;
+    subHintSvg.innerHTML = `
+      <path d="M12,38 L48,38 M18,30 L10,38 L18,46 M42,30 L50,38 L42,46" stroke="#ffd166" stroke-width="4" fill="none" stroke-linecap="round"/>
+      <circle cx="30" cy="18" r="6" fill="#ff595e" stroke="#fff" stroke-width="2"/>
+    `;
+  }
+}
+
+function updateHUD(sim) {
+  const prog = Math.max(0, Math.min(1, sim.segmentPos / STATION_GOAL_SEGMENT));
+  const colProg = Math.max(0, Math.min(1, (sim.collapseFront + 0.5) / STATION_GOAL_SEGMENT));
+  const cartX = 15 + prog * 545;
+  const colX = 15 + colProg * 545;
+
+  hudCollapseBar.setAttribute('width', String(Math.max(0, colX - 15)));
+  hudCollapseHead.setAttribute('transform', `translate(${colX.toFixed(1)}, 23)`);
+  hudCartMarker.setAttribute('transform', `translate(${cartX.toFixed(1)}, 23)`);
+
+  for (let i = 0; i < FORKS.length; i++) {
+    forkDotEls[i].setAttribute('fill', sim.forkChoices[i] < 0 ? '#ffb703' : '#2ec4b6');
+  }
+
+  for (let i = 0; i < SPEC_COUNTS.CARGO_ITEMS; i++) {
+    const active = i < sim.cargoCount;
+    cargoPipEls[i].setAttribute('fill', active ? (i >= 9 ? '#ffd166' : '#f4a261') : 'rgba(255,255,255,0.15)');
+    cargoPipEls[i].setAttribute('stroke', active ? '#ffffff' : 'rgba(255,255,255,0.35)');
+  }
+
+  hudStressFill.setAttribute('width', String(Math.min(1, sim.tiltStress) * 56));
+  hudStressFill.setAttribute('fill', sim.tiltStress > 0.65 ? '#ff3b30' : '#ff9f1c');
+  hudHeatFill.setAttribute('width', String(Math.min(1, sim.brakeHeat) * 60));
+
+  // Right Vertical Speedometer & Dynamic Safe Window
+  const minV = 1.15, maxV = 5.95;
+  const vNorm = Math.max(0, Math.min(1, (sim.vSeg - minV) / (maxV - minV)));
+  const fillH = Math.max(6, vNorm * 234);
+  hudSpeedFill.setAttribute('y', String(279 - fillH));
+  hudSpeedFill.setAttribute('height', String(fillH));
+  hudSpeedFill.setAttribute('fill', sim.loadRatio > 1.05 ? '#ff4d4d' : '#ffd166');
+
+  const knobY = 162 - sim.throttleNorm * 114;
+  hudThrottleKnob.setAttribute('transform', `translate(38, ${knobY.toFixed(1)})`);
+
+  // Compute safe max speed on current/imminent curve so green bracket shrinks visually!
+  const lookCurv = Math.max(
+    Math.abs(sim.curvNow),
+    Math.abs(getGeomCurvature(sim.segmentPos + 2.2, sim.forkChoices))
+  );
+  const cargoFactor = 1.0 + sim.cargoCount * 0.085;
+  const maxSafeV = lookCurv > 0.08
+    ? Math.min(maxV, 4.10 * Math.sqrt(1.05 / (lookCurv * cargoFactor)))
+    : maxV;
+  const stgCollapseV = [2.35, 2.85, 3.25][getStageIndex(sim.segmentPos)];
+  const topSafeNorm = Math.max(0.15, Math.min(1, (maxSafeV - minV) / (maxV - minV)));
+  const botSafeNorm = Math.max(0, Math.min(0.85, (stgCollapseV - minV) / (maxV - minV)));
+  const bandTopY = 279 - topSafeNorm * 234;
+  const bandBotY = 279 - botSafeNorm * 234;
+  hudSafeBand.setAttribute('y', String(bandTopY));
+  hudSafeBand.setAttribute('height', String(Math.max(12, bandBotY - bandTopY)));
+
+  hudBrakeLamp.style.transform = sim.brakeClampTimer > 0 ? 'translate(38px, 310px) scale(1.14)' : 'translate(38px, 310px) scale(1)';
+
+  // Tilt Balance Needle (-55 deg .. +55 deg)
+  const deg = Math.max(-58, Math.min(58, (-sim.rollAngle / 0.55) * 52));
+  hudTiltNeedle.setAttribute('transform', `translate(105, 54) rotate(${deg.toFixed(1)})`);
+
+  // Upcoming Fork HUD visibility
+  let upcomingFork = null;
+  if (sim.terminalState === null) {
+    for (const f of FORKS) {
+      if (sim.segmentPos >= f.start - 14.5 && sim.segmentPos < f.start + 1.5) {
+        upcomingFork = f;
+        break;
+      }
+    }
+  }
+  if (upcomingFork) {
+    forkHud.classList.add('visible');
+    const isLeft = sim.forkChoices[upcomingFork.id] < 0;
+    forkLeftBadge.setAttribute('opacity', isLeft ? '1.0' : '0.42');
+    forkLeftBadge.setAttribute('transform', isLeft ? 'translate(8, 3) scale(1.04)' : 'translate(8, 6) scale(0.96)');
+    forkRightBadge.setAttribute('opacity', !isLeft ? '1.0' : '0.42');
+    forkRightBadge.setAttribute('transform', !isLeft ? 'translate(154, 3) scale(1.04)' : 'translate(154, 6) scale(0.96)');
+  } else {
+    forkHud.classList.remove('visible');
+  }
+}
+
+// ============================================================================
+// Live Game State & Post-Terminal Interactive Physics Variables
+// ============================================================================
+let sim = createSimState();
+let liveThrottleDeltaY = 0; // Persistent vertical throttle setting in px [-160 .. +160]
+let pendingBranchDragX = 0;
+let pendingBrakeTap = false;
+
+// Terminal-state unique interactive physics states
+let paraSwingAngle = 0;
+let paraSwingVel = 1.4;
+let paraDropOffset = 0;
+let wheelFreeSpinSpeed = 14.0;
+let bellAngle = 0;
+let bellVel = 0;
+let craneYaw = 0.25;
+let craneTargetYaw = 0.25;
+let stationSlideProgress = 0;
+
+function resetWorldAndSim() {
+  sim = createSimState();
+  liveThrottleDeltaY = 0;
+  pendingBranchDragX = 0;
+  pendingBrakeTap = false;
+  paraSwingAngle = 0;
+  paraSwingVel = 1.4;
+  paraDropOffset = 0;
+  wheelFreeSpinSpeed = 14.0;
+  bellAngle = 0;
+  bellVel = 0;
+  craneYaw = 0.25;
+  craneTargetYaw = 0.25;
+  stationSlideProgress = 0;
+
+  terminalPanel.classList.remove('active');
+  parachuteGroup.visible = false;
+  derailPropGroup.visible = false;
+  lightClearGroup.visible = false;
+  jackpotClearGroup.visible = false;
+  cartTiltPivot.rotation.set(0, 0, 0);
+  cartBodyGroup.rotation.set(0, 0, 0);
+  cargoTowerPivot.rotation.set(0, 0, 0);
+
+  for (const rec of collapsibleSegments) {
+    rec.visualState = 'INTACT';
+    rec.fallVelY = 0;
+    rec.mesh.visible = true;
+    rec.mesh.position.set(rec.baseX, rec.baseY, rec.baseZ);
+    rec.mesh.rotation.set(rec.baseRotX, rec.baseRotY, 0, 'YXZ');
+  }
+
+  for (let i = 0; i < SPEC_COUNTS.CARGO_ITEMS; i++) {
+    const tc = trackCargoMeshes[i];
+    const f = FORKS[Math.floor(i / 3)];
+    const pose = sampleTrackPose(tc.seg, [-1, -1, -1, -1], -1);
+    tc.holder.visible = true;
+    tc.holder.position.set(pose.x, pose.y + 0.92, pose.z);
+    tc.holder.rotation.set(0, 0, 0);
+    stackedCargoMeshes[i].visible = false;
+    showcaseCargoMeshes[i].visible = false;
+  }
+
+  for (const c of confettiPool) {
+    c.active = false;
+    c.mesh.visible = false;
+  }
+  updateSwitchVisuals();
+  updateHUD(sim);
+}
+
+function updateSwitchVisuals() {
+  for (let i = 0; i < switchMechanisms.length; i++) {
+    const sw = switchMechanisms[i];
+    const isLeft = sim.forkChoices[i] < 0;
+    sw.bladesPivot.rotation.y = isLeft ? 0.16 : -0.16;
+    sw.leftArm.material = isLeft ? MATS.glowGold : MATS.dimSign;
+    sw.rightArm.material = !isLeft ? MATS.glowMint : MATS.dimSign;
+    for (const lc of sw.leftChevrons) lc.visible = isLeft;
+    for (const rc of sw.rightChevrons) rc.visible = !isLeft;
+  }
+}
+updateSwitchVisuals();
+
+// ============================================================================
+// Tap & Drag Only Input Controller (iPad Pro 2020 Landscape Optimized)
+// ============================================================================
+const activePointers = new Map();
+
+window.addEventListener('pointerdown', (e) => {
+  if (e.target.closest('#sound-btn') || e.target.closest('#replay-btn')) return;
+  sound.unlock();
+  activePointers.set(e.pointerId, {
+    startX: e.clientX,
+    startY: e.clientY,
+    lastX: e.clientX,
+    lastY: e.clientY,
+    anchorThrottleDy: liveThrottleDeltaY,
+    horizAnchorX: e.clientX,
+    downTime: performance.now(),
+    maxDist: 0,
+    switchedInDrag: false
+  });
+}, { passive: false });
+
+window.addEventListener('pointermove', (e) => {
+  const ptr = activePointers.get(e.pointerId);
+  if (!ptr) return;
+  e.preventDefault();
+
+  const dxTotal = e.clientX - ptr.startX;
+  const dyTotal = ptr.startY - e.clientY; // Upward drag = positive
+  ptr.maxDist = Math.max(ptr.maxDist, Math.hypot(dxTotal, dyTotal));
+
+  const stepDx = e.clientX - ptr.lastX;
+  ptr.lastX = e.clientX;
+  ptr.lastY = e.clientY;
+
+  // Exclusive Post-Terminal Drag Operations
+  if (sim.terminalState !== null) {
+    if (sim.terminalState === TERMINAL_STATES.FAIL_COLLAPSE_DROP) {
+      // Drag swings suspended parachute left/right
+      paraSwingVel += stepDx * 0.018;
+    } else if (sim.terminalState === TERMINAL_STATES.CLEAR_CARGO_JACKPOT) {
+      // Drag rotates giant station crane & golden treasure pedestal
+      craneTargetYaw += stepDx * 0.012;
+    }
+    return;
+  }
+
+  if (ptr.maxDist > 10) {
+    gestureGuide.classList.add('hidden');
+  }
+
+  // Horizontal swipe detection for Fork Branch Selection
+  const hDelta = e.clientX - ptr.horizAnchorX;
+  if (Math.abs(hDelta) >= 28 && Math.abs(hDelta) > Math.abs(e.clientY - ptr.startY) * 0.75) {
+    pendingBranchDragX = hDelta;
+    ptr.horizAnchorX = e.clientX;
+    if (sim.phase === 'READY') {
+      stepSimCore(sim, { dragDeltaY: liveThrottleDeltaY, branchDragX: pendingBranchDragX, curveBrakeTap: false }, 1 / 60);
+      handleSimEvents();
+      pendingBranchDragX = 0;
+    }
+  }
+
+  // Vertical drag continuously chooses target speed (Up = accelerate, Down = decelerate)
+  if (Math.abs(dyTotal) >= 8) {
+    liveThrottleDeltaY = Math.max(-160, Math.min(160, ptr.anchorThrottleDy + dyTotal * 0.95));
+    if (sim.phase === 'READY') {
+      stepSimCore(sim, { dragDeltaY: liveThrottleDeltaY, branchDragX: pendingBranchDragX, curveBrakeTap: false }, 1 / 60);
+      handleSimEvents();
+      pendingBranchDragX = 0;
+    }
+  }
+}, { passive: false });
+
+function finishPointer(e) {
+  const ptr = activePointers.get(e.pointerId);
+  if (!ptr) return;
+  activePointers.delete(e.pointerId);
+
+  const elapsed = performance.now() - ptr.downTime;
+  const isTap = (elapsed < 260 && ptr.maxDist < 16);
+
+  if (!isTap) return;
+  gestureGuide.classList.add('hidden');
+
+  // Exclusive Post-Terminal Tap Operations
+  if (sim.terminalState !== null) {
+    if (sim.terminalState === TERMINAL_STATES.FAIL_CURVE_DERAIL) {
+      // Tap brakes/spins the overturned wheels with sparks!
+      wheelFreeSpinSpeed = (wheelFreeSpinSpeed > 3) ? 0.5 : 18.0;
+      sound.playBrakeScreech();
+      for (let i = 0; i < 10; i++) {
+        spawnSpark(cartRoot.position.x, cartRoot.position.y + 1.5, cartRoot.position.z, 0, 2, 0);
+      }
+    } else if (sim.terminalState === TERMINAL_STATES.CLEAR_LIGHT_ESCAPE) {
+      // Tap rings the Opposite-Shore Station Welcome Bell!
+      bellVel = 6.5;
+      sound.playBellDing();
+    } else if (sim.terminalState === TERMINAL_STATES.CLEAR_CARGO_JACKPOT) {
+      // Tap fires extra celebratory 3D Confetti Cannon at the Station!
+      burstConfetti(cartRoot.position.x, cartRoot.position.y + 2.0, cartRoot.position.z);
+      sound.playStationFanfare(true);
+    }
+    return;
+  }
+
+  // Gameplay Tap = Emergency Brake!
+  pendingBrakeTap = true;
+  liveThrottleDeltaY = Math.max(-88, liveThrottleDeltaY - 56);
+  if (sim.phase === 'READY') {
+    stepSimCore(sim, { dragDeltaY: -32, branchDragX: 0, curveBrakeTap: true }, 1 / 60);
+    handleSimEvents();
+    pendingBrakeTap = false;
+  }
+}
+
+window.addEventListener('pointerup', finishPointer);
+window.addEventListener('pointercancel', (e) => activePointers.delete(e.pointerId));
+
+document.getElementById('replay-btn').addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  sound.unlock();
+  sound.playSwitchClunk(-1);
+  resetWorldAndSim();
+});
+
+document.getElementById('sound-btn').addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  const on = sound.toggle();
+  document.getElementById('sound-waves').style.opacity = on ? '1' : '0.15';
+});
+
+// ============================================================================
+// Process Simulation Events -> 3D Visual & Audio Chain Reactions
+// ============================================================================
+function handleSimEvents() {
+  for (const ev of sim.events) {
+    if (ev.type === 'SWITCH_CHANGED') {
+      sound.playSwitchClunk(ev.dir);
+      updateSwitchVisuals();
+      const sw = switchMechanisms[ev.forkId];
+      spawnPuff(sw.root.position.x, sw.root.position.y + 0.6, sw.root.position.z, 0.9);
+    } else if (ev.type === 'CARGO_COLLECTED') {
+      sound.playCargoPop(ev.count);
+      const tc = trackCargoMeshes[ev.cargoIndex];
+      tc.holder.visible = false;
+      stackedCargoMeshes[ev.count - 1].visible = true;
+      spawnPuff(tc.holder.position.x, tc.holder.position.y, tc.holder.position.z, 1.2);
+    } else if (ev.type === 'EMERGENCY_BRAKE') {
+      sound.playBrakeScreech();
+      for (let k = 0; k < 14; k++) {
+        spawnSpark(cartRoot.position.x, cartRoot.position.y + 0.25, cartRoot.position.z, 0, 1.5, 0);
+      }
+      spawnPuff(cartRoot.position.x, cartRoot.position.y + 0.3, cartRoot.position.z, 0.8);
+    } else if (ev.type === 'SEGMENT_FELL') {
+      sound.playSegmentPlop();
+      for (const rec of segmentsByInterval[ev.segIndex]) {
+        if (rec.visualState !== 'FALLING') {
+          rec.visualState = 'FALLING';
+          // Comical upward pop ("ポヨン!") right before plummeting into the gorge!
+          rec.fallVelY = 5.4;
+          spawnPuff(rec.baseX, rec.baseY + 0.2, rec.baseZ, 1.15);
+        }
+      }
+    } else if (ev.type === 'TERMINAL') {
+      onEnterTerminalState(ev.state);
+    }
+  }
+}
+
+function onEnterTerminalState(stateId) {
+  renderTerminalIcons(stateId);
+  terminalPanel.classList.add('active');
+
+  if (stateId === TERMINAL_STATES.FAIL_COLLAPSE_DROP) {
+    sound.playCollapseParachute();
+    parachuteGroup.visible = true;
+    paraSwingAngle = 0.22;
+    paraSwingVel = 1.6;
+  } else if (stateId === TERMINAL_STATES.FAIL_CURVE_DERAIL) {
+    sound.playDerailBoing();
+    const pose = sampleTrackPose(sim.segmentPos, sim.forkChoices);
+    const outSide = sim.rollAngle >= 0 ? -1 : 1; // Outward side of curve
+    const rx = Math.cos(pose.yaw), rz = Math.sin(pose.yaw);
+    const hx = pose.x + rx * outSide * 3.1;
+    const hz = pose.z + rz * outSide * 3.1;
+    derailPropGroup.position.set(hx, pose.y - 0.3, hz);
+    derailPropGroup.visible = true;
+
+    // Scatter collected cargo boxes ballistically around the haystack!
+    for (let i = 0; i < sim.cargoCount; i++) {
+      stackedCargoMeshes[i].visible = false;
+      const tc = trackCargoMeshes[i];
+      tc.holder.visible = true;
+      tc.scatterPos.set(hx, pose.y + 1.8 + i * 0.25, hz);
+      const ang = (i / Math.max(1, sim.cargoCount)) * Math.PI * 2;
+      tc.scatterVel.set(Math.cos(ang) * (3.5 + (i % 3)), 6.5 + (i % 4) * 1.4, Math.sin(ang) * (3.5 + (i % 3)));
+      tc.holder.position.copy(tc.scatterPos);
+    }
+  } else if (stateId === TERMINAL_STATES.CLEAR_LIGHT_ESCAPE) {
+    sound.playStationFanfare(false);
+    lightClearGroup.visible = true;
+    bellVel = 5.5;
+  } else if (stateId === TERMINAL_STATES.CLEAR_CARGO_JACKPOT) {
+    sound.playStationFanfare(true);
+    jackpotClearGroup.visible = true;
+    for (let i = 0; i < SPEC_COUNTS.CARGO_ITEMS; i++) {
+      showcaseCargoMeshes[i].visible = (i < sim.cargoCount);
+    }
+    const gPose = sampleTrackPose(102.5, sim.forkChoices);
+    burstConfetti(gPose.x, gPose.y + 1.5, gPose.z);
+  }
+}
+
+// ============================================================================
+// Main 60fps True 3D Simulation, Animation & Dynamic Camera Loop
+// ============================================================================
+let lastTime = performance.now();
+const camPosSmooth = new THREE.Vector3(0, 31, 9);
+const camLookSmooth = new THREE.Vector3(0, 26, -8);
+
+// Initialize starting camera & cart pose immediately
+{
+  const p0 = sampleTrackPose(0, sim.forkChoices);
+  cartRoot.position.set(p0.x, p0.y, p0.z);
+  cartRoot.rotation.set(p0.pitch, -p0.yaw, 0, 'YXZ');
+  camPosSmooth.set(p0.x, p0.y + 4.9, p0.z + 8.6);
+  camLookSmooth.set(p0.x, p0.y + 1.4, p0.z - 8.0);
+  camera.position.copy(camPosSmooth);
+  camera.lookAt(camLookSmooth);
+  document.getElementById('loader').classList.add('done');
+}
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+  lastTime = now;
+
+  // Step Core Simulation
+  if (sim.terminalState === null && sim.phase === 'RUNNING') {
+    stepSimCore(sim, {
+      dragDeltaY: liveThrottleDeltaY,
+      branchDragX: pendingBranchDragX,
+      curveBrakeTap: pendingBrakeTap
+    }, dt);
+    pendingBranchDragX = 0;
+    pendingBrakeTap = false;
+    handleSimEvents();
+    sound.playRailClack(sim.vSeg, sim.tiltStress, dt);
+  } else if (sim.phase === 'READY') {
+    sim.readyTremorTime += dt;
+    // Subtle starting tremor on segment 0 behind cart to invite player input!
+    for (const rec of segmentsByInterval[0]) {
+      rec.mesh.position.x = rec.baseX + Math.sin(now * 0.035) * 0.06;
+      rec.mesh.position.y = rec.baseY + Math.cos(now * 0.045) * 0.04;
+    }
+  }
+
+  // Update 144 Collapsible 3D Rail Segments (Tremor -> Shaking -> Comical Bounce & Tumble into Gorge)
+  for (let idx = 0; idx < SPEC_COUNTS.LONGITUDINAL_INTERVALS; idx++) {
+    const st = sim.segmentStates[idx];
+    for (const rec of segmentsByInterval[idx]) {
+      if (rec.visualState === 'FALLING' || st === 'FALLING') {
+        rec.visualState = 'FALLING';
+        rec.fallVelY -= 25.0 * dt;
+        rec.mesh.position.y += rec.fallVelY * dt;
+        rec.mesh.position.x += rec.driftX * dt;
+        rec.mesh.rotation.x += rec.fallRotVelX * dt;
+        rec.mesh.rotation.z += rec.fallRotVelZ * dt;
+        if (rec.mesh.position.y < -36) rec.mesh.visible = false;
+      } else if (st === 'SHAKING') {
+        rec.mesh.position.x = rec.baseX + Math.sin(now * 0.06 + idx) * 0.16;
+        rec.mesh.position.y = rec.baseY + Math.cos(now * 0.07 + idx) * 0.09;
+        rec.mesh.rotation.z = Math.sin(now * 0.05 + idx) * 0.08;
+      } else if (st === 'PRE_TREMOR') {
+        rec.mesh.position.x = rec.baseX + Math.sin(now * 0.04 + idx) * 0.05;
+      }
+    }
+  }
+
+  // Rotate & bob uncollected 3D cargo items on the 4 left detour tracks
+  for (const tc of trackCargoMeshes) {
+    if (sim.cargoStates[tc.index] === 'ON_TRACK') {
+      tc.cargoMesh.rotation.y += 1.6 * dt;
+      tc.holder.position.y = tc.baseY + Math.sin(now * 0.004 + tc.index) * 0.16;
+    } else if (sim.cargoStates[tc.index] === 'SCATTERED') {
+      tc.scatterVel.y -= 18.0 * dt;
+      tc.scatterPos.addScaledVector(tc.scatterVel, dt);
+      const floorY = derailPropGroup.position.y + 0.35;
+      if (tc.scatterPos.y < floorY) {
+        tc.scatterPos.y = floorY;
+        tc.scatterVel.y = Math.abs(tc.scatterVel.y) * 0.42;
+        tc.scatterVel.x *= 0.78;
+        tc.scatterVel.z *= 0.78;
+      }
+      tc.holder.position.copy(tc.scatterPos);
+      tc.cargoMesh.rotation.x += tc.scatterVel.z * 0.3 * dt;
+      tc.cargoMesh.rotation.z -= tc.scatterVel.x * 0.3 * dt;
+    }
+  }
+
+  // Update 3D Minecart Pose, Outer-Rail Roll Pivot, Wheel Heat & Sparks
+  if (sim.terminalState === null) {
+    const pose = sampleTrackPose(sim.segmentPos, sim.forkChoices);
+    const rearJolt = sim.rearTremorIntensity * Math.sin(now * 0.07) * 0.09;
+    cartRoot.position.set(pose.x, pose.y + rearJolt, pose.z);
+    cartRoot.rotation.order = 'YXZ';
+    cartRoot.rotation.y = -pose.yaw;
+    cartRoot.rotation.x = pose.pitch;
+
+    // Outer-rail realistic tilt pivot! When rollAngle > 0 (tips left), pivot around left rail (-0.74)
+    const pivotSide = Math.sign(sim.rollAngle);
+    const pivotX = -pivotSide * 0.72;
+    cartTiltPivot.position.set(pivotX, 0, 0);
+    cartTiltPivot.rotation.z = sim.rollAngle;
+    cartBodyGroup.position.set(-pivotX, 0, 0);
+    for (let w = 0; w < 4; w++) {
+      const baseWx = (w % 2 === 0) ? -0.76 : 0.76;
+      cartWheels[w].position.x = baseWx - pivotX;
+      cartWheels[w].rotation.x -= sim.vSeg * SEG_LEN * 2.6 * dt;
+      brakeShoeMeshes[w].mesh.position.x = baseWx * 1.04 - pivotX;
+      const clampOffset = sim.brakeClampTimer > 0 ? 0.08 * brakeShoeMeshes[w].signZ : 0;
+      brakeShoeMeshes[w].mesh.position.z = brakeShoeMeshes[w].baseZ + clampOffset;
+    }
+
+    // Brake forward pitch & comical rider lean
+    const brakePitch = sim.brakeClampTimer > 0 ? -0.14 : 0.0;
+    cartBodyGroup.rotation.x += (brakePitch - cartBodyGroup.rotation.x) * 12 * dt;
+    riderGroup.rotation.z = sim.rollAngle * 0.75;
+    riderGroup.rotation.x = sim.brakeClampTimer > 0 ? -0.35 : Math.min(0.2, sim.throttleNorm * 0.18);
+
+    // Elastic cargo stack tower sway
+    cargoTowerPivot.rotation.z = sim.cargoSwayAngle - sim.rollAngle;
+
+    // Wheel red-hot PBR emissive glow from accumulated brakeHeat & tiltStress
+    wheelMat.emissiveIntensity = Math.min(1.8, sim.brakeHeat * 1.15 + sim.tiltStress * 0.85);
+
+    // Spray 3D sparks from outer wheels when tilting critically in a curve
+    if (sim.suspensionState === 'TILTING_CRITICAL' && Math.random() < 0.75) {
+      const outDir = sim.rollAngle >= 0 ? -1 : 1;
+      const rx = Math.cos(pose.yaw), rz = Math.sin(pose.yaw);
+      spawnSpark(
+        pose.x + rx * outDir * 0.78,
+        pose.y + 0.22,
+        pose.z + rz * outDir * 0.78,
+        rx * outDir * 2.2,
+        1.8,
+        rz * outDir * 2.2
+      );
+    }
+  } else if (sim.terminalState === TERMINAL_STATES.FAIL_COLLAPSE_DROP) {
+    // Parachute suspended pendulum physics over the open gorge
+    paraDropOffset = Math.min(3.4, paraDropOffset + 1.4 * dt);
+    paraSwingVel += (-4.2 * paraSwingAngle - 0.85 * paraSwingVel) * dt;
+    paraSwingAngle += paraSwingVel * dt;
+    const pose = sampleTrackPose(sim.segmentPos, sim.forkChoices);
+    cartRoot.position.set(
+      pose.x + Math.sin(paraSwingAngle) * 1.8,
+      pose.y - paraDropOffset + Math.sin(now * 0.003) * 0.3,
+      pose.z
+    );
+    cartRoot.rotation.z = paraSwingAngle * 0.55;
+    parachuteGroup.rotation.z = -paraSwingAngle * 0.35;
+    parachuteGroup.userData.propHub.rotation.y += (8.0 + Math.abs(paraSwingVel) * 4.0) * dt;
+  } else if (sim.terminalState === TERMINAL_STATES.FAIL_CURVE_DERAIL) {
+    // Overturned in fluffy golden haystack with skyward spinning wheels & orbiting stars
+    cartRoot.position.set(
+      derailPropGroup.position.x,
+      derailPropGroup.position.y + 1.55,
+      derailPropGroup.position.z
+    );
+    cartTiltPivot.position.set(0, 0, 0);
+    cartBodyGroup.position.set(0, 0, 0);
+    cartTiltPivot.rotation.z = (sim.rollAngle >= 0 ? 1 : -1) * 2.55;
+    for (const wg of cartWheels) {
+      wg.rotation.x -= wheelFreeSpinSpeed * dt;
+    }
+    wheelFreeSpinSpeed = Math.max(1.2, wheelFreeSpinSpeed * (1 - 0.12 * dt));
+    derailPropGroup.userData.starRing.rotation.y += 3.2 * dt;
+  } else {
+    // Smooth slide into Opposite-Shore Station Platform (s = 100 -> 103.0)
+    stationSlideProgress = Math.min(1.0, stationSlideProgress + dt * 0.85);
+    const easeOut = 1 - Math.pow(1 - stationSlideProgress, 3);
+    const sPark = 100.0 + easeOut * 3.0;
+    const pose = sampleTrackPose(sPark, sim.forkChoices);
+    cartRoot.position.set(pose.x, pose.y, pose.z);
+    cartRoot.rotation.set(pose.pitch, -pose.yaw, 0, 'YXZ');
+    cartTiltPivot.position.set(0, 0, 0);
+    cartBodyGroup.position.set(0, 0, 0);
+    cartTiltPivot.rotation.z *= 0.88;
+    cargoTowerPivot.rotation.z = Math.sin(now * 0.005) * 0.04;
+    // Cheerful rider bounce!
+    riderGroup.position.y = 1.45 + Math.abs(Math.sin(now * 0.008)) * 0.22;
+
+    if (sim.terminalState === TERMINAL_STATES.CLEAR_LIGHT_ESCAPE) {
+      bellVel += (-18.0 * bellAngle - 1.8 * bellVel) * dt;
+      bellAngle += bellVel * dt;
+      bellPivot.rotation.z = bellAngle;
+    } else if (sim.terminalState === TERMINAL_STATES.CLEAR_CARGO_JACKPOT) {
+      craneYaw += (craneTargetYaw - craneYaw) * 6.0 * dt;
+      cranePivot.rotation.y = craneYaw;
+      jackpotClearGroup.userData.pedCargoRoot.rotation.y = craneYaw * 1.2 + now * 0.0008;
+      // Keep stacked cargo visible on pedestal AND proudly in ceremony
+      for (let i = 0; i < sim.cargoCount; i++) {
+        stackedCargoMeshes[i].visible = (stationSlideProgress < 0.72);
+      }
+    }
+  }
+
+  // Update 3D Particle Pools (Sparks, Dust Puffs, Confetti)
+  for (const sp of sparkPool) {
+    if (!sp.mesh.visible) continue;
+    sp.life -= dt;
+    if (sp.life <= 0) {
+      sp.mesh.visible = false;
+    } else {
+      sp.vy -= 14.0 * dt;
+      sp.mesh.position.x += sp.vx * dt;
+      sp.mesh.position.y += sp.vy * dt;
+      sp.mesh.position.z += sp.vz * dt;
+    }
+  }
+
+  for (const pf of puffPool) {
+    if (!pf.mesh.visible) continue;
+    pf.life -= dt;
+    if (pf.life <= 0) {
+      pf.mesh.visible = false;
+    } else {
+      const u = 1 - pf.life / pf.maxLife;
+      pf.mesh.position.x += pf.vx * dt;
+      pf.mesh.position.y += pf.vy * dt;
+      pf.mesh.position.z += pf.vz * dt;
+      pf.mesh.scale.setScalar(0.45 + u * 1.35);
+    }
+  }
+
+  for (const cf of confettiPool) {
+    if (!cf.active) continue;
+    cf.vy -= 6.8 * dt;
+    cf.mesh.position.x += cf.vx * dt;
+    cf.mesh.position.y += cf.vy * dt;
+    cf.mesh.position.z += cf.vz * dt;
+    cf.mesh.rotation.x += cf.rx * dt;
+    cf.mesh.rotation.z += cf.rz * dt;
+    if (cf.mesh.position.y < stPose.y - 1.0) {
+      cf.mesh.position.y = stPose.y + 7.5 + Math.random() * 3.0;
+      cf.vy = -1.5 - Math.random() * 2.0;
+      cf.vx = (Math.random() - 0.5) * 2.5;
+      cf.vz = (Math.random() - 0.5) * 2.5;
+    }
+  }
+
+  // Drift 3D Clouds subtly
+  for (const cl of cloudClusters) {
+    cl.position.x += 0.55 * dt;
+    if (cl.position.x > 95) cl.position.x = -95;
+  }
+
+  // Dynamic True-3D Chase PerspectiveCamera (shows both collapsing rear rails & upcoming forks/station!)
+  {
+    let targetCamPos, targetLook;
+    if (sim.terminalState === TERMINAL_STATES.CLEAR_CARGO_JACKPOT || sim.terminalState === TERMINAL_STATES.CLEAR_LIGHT_ESCAPE) {
+      const sp = sampleTrackPose(103.0, sim.forkChoices);
+      const fwdX = Math.sin(sp.yaw), fwdZ = -Math.cos(sp.yaw);
+      const rightX = Math.cos(sp.yaw), rightZ = Math.sin(sp.yaw);
+      const orbitAng = now * 0.00035;
+      targetCamPos = new THREE.Vector3(
+        sp.x - fwdX * 11.5 + rightX * (Math.cos(orbitAng) * 7.5 - 2.5),
+        sp.y + 6.4,
+        sp.z - fwdZ * 11.5 + rightZ * (Math.cos(orbitAng) * 7.5 - 2.5)
+      );
+      targetLook = new THREE.Vector3(sp.x - rightX * 1.2, sp.y + 2.4, sp.z - rightZ * 1.2);
+    } else if (sim.terminalState === TERMINAL_STATES.FAIL_CURVE_DERAIL) {
+      const dp = derailPropGroup.position;
+      targetCamPos = new THREE.Vector3(dp.x + 6.5, dp.y + 5.2, dp.z + 7.5);
+      targetLook = new THREE.Vector3(dp.x, dp.y + 1.4, dp.z);
+    } else if (sim.terminalState === TERMINAL_STATES.FAIL_COLLAPSE_DROP) {
+      const cp = cartRoot.position;
+      targetCamPos = new THREE.Vector3(cp.x + 5.5, cp.y + 5.0, cp.z + 10.5);
+      targetLook = new THREE.Vector3(cp.x, cp.y + 1.8, cp.z);
+    } else {
+      // Active 3D Mountain Chase Camera: pulls back slightly when collapse gets close so falling segments behind rear wheels are crystal clear!
+      const pose = sampleTrackPose(sim.segmentPos, sim.forkChoices);
+      const fwdX = Math.sin(pose.yaw), fwdZ = -Math.cos(pose.yaw);
+      const rightX = Math.cos(pose.yaw), rightZ = Math.sin(pose.yaw);
+      const backDist = 8.4 + sim.rearTremorIntensity * 1.5;
+      const upHeight = 5.1 + sim.cargoCount * 0.12 + sim.rearTremorIntensity * 0.6;
+      const curvePeek = sim.curvNow * 2.2;
+
+      targetCamPos = new THREE.Vector3(
+        pose.x - fwdX * backDist + rightX * curvePeek * 0.5,
+        pose.y + upHeight,
+        pose.z - fwdZ * backDist + rightZ * curvePeek * 0.5
+      );
+      targetLook = new THREE.Vector3(
+        pose.x + fwdX * 7.2 + rightX * curvePeek,
+        pose.y + 1.2 + sim.cargoCount * 0.08,
+        pose.z + fwdZ * 7.2 + rightZ * curvePeek
+      );
+
+      // Speed-adaptive Perspective FOV (58 deg -> 69 deg)
+      const targetFov = 58 + Math.max(0, (sim.vSeg - 2.0) * 2.8);
+      camera.fov += (targetFov - camera.fov) * 5.0 * dt;
+      camera.updateProjectionMatrix();
+    }
+
+    camPosSmooth.lerp(targetCamPos, Math.min(1, 7.5 * dt));
+    camLookSmooth.lerp(targetLook, Math.min(1, 9.5 * dt));
+    camera.position.copy(camPosSmooth);
+    camera.lookAt(camLookSmooth);
+  }
+
+  // Move Dynamic Directional Shadow Frustum with the 3D Minecart
+  sunLight.position.set(cartRoot.position.x + 28, cartRoot.position.y + 44, cartRoot.position.z + 22);
+  sunLight.target.position.copy(cartRoot.position);
+  sunLight.target.updateMatrixWorld();
+
+  updateHUD(sim);
+  renderer.render(scene, camera);
+}
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+requestAnimationFrame(animate);
+</script>
+
+<!--
+================================================================================
+【検証用対応関係および必須要件仕様の明記（完了条件4）】
+
+■ 物量の数値指定（SPEC_COUNTS と 1:1 一致して実体3Dメッシュを生成）
+- 進行段階（STAGES）: 3段階
+  1. 第1段階（区間 0..29）: 山腹の採掘林道エリア（崩落基礎速度 2.35 区間/秒、分岐1）
+  2. 第2段階（区間 30..65）: 断崖の赤岩渓谷エリア（崩落基礎速度 2.85 区間/秒、連続急カーブ、分岐2・3）
+  3. 第3段階（区間 66..99 + 対岸駅 100..107）: 大吊り橋と対岸駅アプローチ（崩落基礎速度 3.25 区間/秒、分岐4）
+- 崩落進行区間数: 100区間（並走分岐ルートを含む実在崩落3D線路メッシュ総数: 144基 + 駅固定線路メッシュ: 8基 = 計152基）
+- 分岐ポイント切替機＆標識3Dギミック: 4基
+- 寄り道荷物3Dオブジェクト総数: 12個（各寄り道ルート3個×4箇所、回収数に応じて荷台上に最大12段の実体3Dタワーとして蓄積）
+- 3Dパーティクルメッシュ数: 火花 60個 / 土煙・蒸気パフ 48個 / 駅祝福紙吹雪 80個
+- 背景3D環境オブジェクト数: 90個（針葉樹36 + 渓谷岩柱34 + 吊り橋主塔・渓谷岩20）+ 立体雲18個
+
+■ 溜まるもの（2種類以上 → 3系統実装）と連鎖（2段階以上の状態伝播ルール 2系統）
+- 溜まるもの1: 荷台の積載荷物 `cargoCount`（0〜12個、重心高 `cogHeight = 0.65 + cargoCount * 0.20` を上昇させる）
+- 溜まるもの2: 遠心傾き不安定ストレス `tiltStress`（0.0〜1.0、高速カーブ×積載重心で蓄積し限界1.0で脱線発火）
+- 溜まるもの3: 車輪・急ブレーキ摩擦熱 `brakeHeat`（0.0〜1.0、連続タップ急ブレーキやフランジ摩擦で蓄積し車輪が赤熱発光、制動効率に影響）
+- 状態伝播連鎖1: 左右ドラッグ入力 `branchDragX` → 要素A `switchStates[i]` が `LEFT_DETOUR_LOCKED` へ遷移 → 寄り道上の要素 `cargoStates[k]` が `STACKED` へ遷移し `cogHeight` 上昇 → カーブ進入時に要素B `suspensionState` が `TILTING_CRITICAL` へ条件発火（火花放出・`tiltStress` 蓄積） → 要素C `terminalState` が `STATE_FAIL_CURVE_DERAIL`（またはタップ急ブレーキ減速による回避）へ遷移。
+- 状態伝播連鎖2: 上下ドラッグ速度入力 `dragDeltaY` に応じた進行と段階別崩落波 → 要素A `segmentStates[i]` が `PRE_TREMOR` → `SHAKING` → `FALLING` へ遷移し隣接区間 `i+1` をドミノ式に `SHAKING` へ引き込む → 後方距離 `gap < 4.2` で要素B `rearTremorIntensity` が発火 → `collapseFront >= segmentPos - 0.35` で要素C `terminalState` が `STATE_FAIL_COLLAPSE_DROP` へ遷移。
+
+■ 有効入力範囲内の具体的入力値・発火条件式・到達状態ID・構造変化の対応関係（runVerificationAssertions() にて自動アサーション検証済）
+1. [具体的入力値1（下限側・減速維持）]:
+   `{ dragDeltaY: -140, throttleNorm: -0.875, branchDragX: +60 (右分岐), curveBrakeTap: false }`
+   - 発火条件式: `sim.collapseFront >= sim.segmentPos - 0.35 && sim.segmentPos < 100.0`
+   - 到達状態ID: `'STATE_FAIL_COLLAPSE_DROP'`（目標不成立：崩落追いつかれ谷落下・自動救済なし）
+   - 発生する構造変化: 足元の3D線路セグメントが崩落消失し、トロッコ上部に赤白ストライプの3Dパラシュート＆回転プロペラ風船メッシュが出現展開。物理ステータスが `'PARACHUTE_SUSPENDED'`（振り子宙吊り物理）に変化し、走行・分岐操作が終了して「左右ドラッグでパラシュートを揺らす操作」と再挑戦のみ実行可能となる。
+
+2. [具体的入力値2（上限側・最大加速維持＋寄り道積載・ブレーキ無操作）]:
+   `{ dragDeltaY: +160, throttleNorm: +1.00, branchDragX: -80 (左寄り道分岐), curveBrakeTap: false }`
+   - 発火条件式: `sim.tiltStress >= 1.0 && Math.abs(sim.rollAngle) >= 0.46`
+   - 到達状態ID: `'STATE_FAIL_CURVE_DERAIL'`（目標不成立：過積載高速カーブ遠心過負荷脱線・自動補正なし）
+   - 発生する構造変化: 線路外側に3D干し草クッションと回転する5個の黄色い星リングが出現し、トロッコが横転（`'OVERTURNED_WHEELS_SPINNING'`）して車輪4つが空転。積んでいた3D荷物メッシュ群が荷台から分離して `'SCATTERED'`（弾道バウンド散乱）へ遷移し、次操作は「タップで空転車輪にブレーキをかける操作」と再挑戦に切り替わる。
+
+3. [具体的入力値3（範囲中央＋カーブ適応減速＆急ブレーキ＋左寄り道選択）]:
+   `{ dragDeltaY: +74 (直線巡航) / -42 (急カーブ減速), branchDragX: -80 (左寄り道分岐), curveBrakeTap: true (急カーブ進入時) }`
+   - 発火条件式: `sim.segmentPos >= 100.0 && sim.cargoCount >= 5`（検証実行時は12個全回収で到達）
+   - 到達状態ID: `'STATE_CLEAR_CARGO_JACKPOT'`（目標成立：荷物の山を積んだまま対岸駅へ大歓声フィナーレ滑り込み）
+   - 発生する構造変化: 対岸駅の大型木製荷下ろしクレーン（`'ACTIVE_INTERACTIVE'`）が稼働解放され、黄金台座の上に回収した3D荷物タワーが展示（`'SHOWCASED'`）、金の大旗4本と80個の3D紙吹雪が出現。次操作としてフィナーレ専用の「左右ドラッグで大型クレーン＆黄金台座を回転鑑賞」「タップで祝砲紙吹雪を追加発射」が解放される。
+   （※補足：有効入力範囲中央 `dragDeltaY: +50, branchDragX: +80 (右近道分岐)` を代入した場合は `sim.segmentPos >= 100.0 && sim.cargoCount < 5` が発火し、第4の排他的到達状態 `'STATE_CLEAR_LIGHT_ESCAPE'` へ遷移。クレーンは `'LOCKED_IDLE'` でロックされたまま緑の安全到着旗2本と歓迎ベルアーチが出現し、「タップで駅の鐘を鳴らす操作」のみが解放されることも併せてアサーション検証済。）
+================================================================================
+-->
+</body>
+</html>
