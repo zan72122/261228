@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>さんすう</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100dvh;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(#b5eaff, #dbf7ff);
+      font-family: "Hiragino Maru Gothic ProN", ui-rounded, "Hiragino Sans", "Noto Sans CJK JP", sans-serif;
+      -webkit-tap-highlight-color: transparent;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    svg {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    nav {
+      --size: min(29vw, 41vh);
+      --size: min(29vw, 41dvh);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      width: calc(3.3 * var(--size));
+      gap: calc(.12 * var(--size));
+      padding-bottom: calc(.04 * var(--size));
+    }
+    a {
+      position: relative;
+      width: var(--size);
+      height: var(--size);
+      display: grid;
+      place-items: center;
+      border-radius: 50%;
+      border: .16em solid var(--edge);
+      color: var(--ink);
+      background: linear-gradient(var(--top), var(--bottom));
+      box-shadow: inset 0 .22em #ffffff8c, inset 0 -.18em #ffffff3b,
+                  0 .28em var(--edge), 0 .55em .08em #277aa324;
+      font-size: calc(.094 * var(--size));
+      font-weight: 900;
+      text-shadow: 0 .06em #ffffff9e;
+      line-height: 1.47;
+      white-space: nowrap;
+      text-align: center;
+      text-decoration: none;
+      touch-action: manipulation;
+      transform-box: fill-box;
+      transition: transform .12s;
+    }
+    a::before, a::after {
+      content: "";
+      position: absolute;
+      border-radius: 50%;
+      background: #ffffffb5;
+    }
+    a::before { top: 12%; left: 22%; width: 17%; height: 5%; transform: rotate(-27deg); }
+    a::after { top: 20%; left: 16%; width: 4.5%; height: 4.5%; }
+    a:focus-visible { outline: .15em solid #185579; outline-offset: .25em; }
+    @media (hover: hover) {
+      a:hover { transform: translateY(-.1em) scale(1.025); }
+    }
+    a:active { transform: translateY(.2em) scale(.96); }
+    a:nth-child(1) { --top: #e7d8ff; --bottom: #c2a3ff; --edge: #9670de; --ink: #45277c; }
+    a:nth-child(2) { --top: #fff5ac; --bottom: #ffda51; --edge: #efa72c; --ink: #784009; }
+    a:nth-child(3) { --top: #b5ffe3; --bottom: #68e0c7; --edge: #30b7a7; --ink: #075b56; }
+    a:nth-child(4) { --top: #ffdbe5; --bottom: #ff9ebd; --edge: #e77197; --ink: #83264e; }
+    a:nth-child(5) { --top: #ffe5bb; --bottom: #ffb176; --edge: #ec8757; --ink: #7f361e; }
+    @media (max-aspect-ratio: 1/1) {
+      nav {
+        --size: min(43vw, 28vh);
+        --size: min(43vw, 28dvh);
+        width: calc(2.15 * var(--size));
+      }
+    }
+  </style>
+</head>
+<body>
+  <svg viewBox="0 0 1024 768" preserveAspectRatio="none" aria-hidden="true">
+    <defs>
+      <path id="spark" d="M0 -21 Q3 -3 16 0 Q3 3 0 21 Q-3 3 -16 0 Q-3 -3 0 -21"/>
+    </defs>
+    <path fill="white" opacity=".58" d="M0 144 Q65 140 78 74 Q167 97 191 0 H0Z M1024 503 Q951 478 920 568 Q836 543 799 644 Q698 638 677 768 H1024Z"/>
+    <path fill="white" opacity=".85" d="M0 545 Q69 520 109 624 Q205 600 229 695 Q336 667 367 768 H0Z M1024 643 Q967 631 945 689 Q866 672 839 768 H1024Z"/>
+    <g fill="#fff">
+      <use href="#spark" x="349" y="71"/>
+      <use href="#spark" x="937" y="438"/>
+      <use href="#spark" x="81" y="479"/>
+      <use href="#spark" x="512" y="655"/>
+      <circle cx="659" cy="354" r="7"/><circle cx="995" cy="93" r="8"/>
+      <circle cx="162" cy="507" r="6"/><circle cx="877" cy="569" r="8"/>
+    </g>
+    <g fill="#ffcc40">
+      <use href="#spark" transform="translate(673 123) scale(.78)"/>
+      <use href="#spark" transform="translate(142 466) scale(1.26)"/>
+      <use href="#spark" transform="translate(884 524) scale(1.1)"/>
+    </g>
+  </svg>
+  <nav>
+    <a href="harness.html?m=mystery_box"><span>ふしぎな はこ</span></a>
+    <a href="harness.html?m=hidden_number"><span>かくれた <br>かずを もどす</span></a>
+    <a href="harness.html?m=same_length_trains"><span>おなじ ながさの <br>れっしゃ</span></a>
+    <a href="harness.html?m=color_maze"><span>いろを かえて <br>わたる めいろ</span></a>
+    <a href="harness.html?m=paper_fold"><span>かみを おって <br>あなあけ</span></a>
+  </nav>
+</body>
+</html>
