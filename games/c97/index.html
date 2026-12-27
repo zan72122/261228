@@ -1,0 +1,2754 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>🍲</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #1f140d;
+    touch-action: none;
+  }
+  #canvas-container {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100dvh;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+
+  /* 文字ゼロ（Non-verbal）純図形HUDオーバーレイ */
+  #hud {
+    position: fixed;
+    top: env(safe-area-inset-top, 14px);
+    left: env(safe-area-inset-left, 18px);
+    right: env(safe-area-inset-right, 18px);
+    height: 64px;
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    z-index: 10;
+    padding: 8px 12px;
+  }
+
+  .hud-panel {
+    background: rgba(32, 20, 12, 0.62);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1.5px solid rgba(255, 232, 198, 0.22);
+    border-radius: 999px;
+    padding: 6px 14px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+  }
+
+  #progress-panel {
+    flex: 0 1 460px;
+    min-width: 280px;
+    height: 48px;
+  }
+
+  #status-panel {
+    height: 48px;
+  }
+
+  #sound-btn {
+    pointer-events: auto;
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    background: rgba(32, 20, 12, 0.62);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1.5px solid rgba(255, 232, 198, 0.25);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+    transition: transform 0.14s ease, background 0.2s ease;
+  }
+  #sound-btn:active {
+    transform: scale(0.9);
+  }
+
+  /* 終了時の文字ゼロ・木製リトライアイコンボタン */
+  #retry-wrap {
+    position: fixed;
+    bottom: max(env(safe-area-inset-bottom, 24px), 28px);
+    left: 50%;
+    transform: translateX(-50%) translateY(120px) scale(0.8);
+    opacity: 0;
+    pointer-events: none;
+    z-index: 20;
+    transition: transform 0.45s cubic-bezier(0.22, 1.25, 0.36, 1), opacity 0.35s ease;
+  }
+  #retry-wrap.visible {
+    transform: translateX(-50%) translateY(0) scale(1);
+    opacity: 1;
+    pointer-events: auto;
+  }
+  #retry-btn {
+    width: 84px;
+    height: 84px;
+    border-radius: 50%;
+    border: 3px solid #f7dec0;
+    background: radial-gradient(circle at 32% 28%, #d99b56, #965a25 75%, #6e3f16);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5), inset 0 2px 6px rgba(255, 240, 215, 0.55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: transform 0.15s ease;
+  }
+  #retry-btn:active {
+    transform: scale(0.9);
+  }
+
+  /* 初回ドラッグ誘導の非言語タッチガイド（光る輪と滑る指先ドットのみ・文字ゼロ） */
+  #gesture-guide {
+    position: fixed;
+    left: 50%;
+    top: 56%;
+    width: 180px;
+    height: 110px;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    z-index: 8;
+    opacity: 0.92;
+    transition: opacity 0.4s ease;
+  }
+  #gesture-guide.hidden {
+    opacity: 0;
+  }
+</style>
+</head>
+<body>
+
+<div id="canvas-container"></div>
+
+<!-- 文字ゼロ・純SVG図形のみのステータス＆進行HUD -->
+<div id="hud">
+  <!-- 左：豆腐の現在の形・残存シルエット＋蓄積した空振り箸(24)・欠片(40)の図形メーター -->
+  <div class="hud-panel" id="status-panel">
+    <svg width="176" height="36" viewBox="0 0 176 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <!-- 豆腐の残存形を表す動的角丸四角形 -->
+      <rect id="hud-tofu-bg" x="4" y="4" width="28" height="28" rx="3" fill="rgba(255,255,255,0.14)" stroke="rgba(255,245,230,0.3)" stroke-width="1.2"/>
+      <rect id="hud-tofu-shape" x="6" y="6" width="24" height="24" rx="2" fill="#FFFDF8" stroke="#E8DEC8" stroke-width="1.2"/>
+      <!-- 剪断過負荷（速すぎ危険）リング -->
+      <circle id="hud-stress-ring" cx="18" cy="18" r="16" stroke="#FF6B2B" stroke-width="2.4" stroke-dasharray="100.5" stroke-dashoffset="100.5" opacity="0"/>
+
+      <!-- 蓄積①：空振り箸の山（最大24膳）アイコン＋バー -->
+      <g transform="translate(44, 5)">
+        <!-- 交差する箸の図形アイコン -->
+        <line x1="1" y1="11" x2="13" y2="1" stroke="#E5A96B" stroke-width="2.2" stroke-linecap="round"/>
+        <line x1="1" y1="3" x2="13" y2="11" stroke="#C87D42" stroke-width="2.2" stroke-linecap="round"/>
+        <rect x="18" y="3" width="104" height="6" rx="3" fill="rgba(255,255,255,0.13)"/>
+        <rect id="hud-chopstick-bar" x="18" y="3" width="0" height="6" rx="3" fill="#F0B36E"/>
+      </g>
+
+      <!-- 蓄積②：浮遊する白い豆腐欠片（最大40個）アイコン＋バー -->
+      <g transform="translate(44, 20)">
+        <rect x="2" y="2" width="5" height="5" rx="1" fill="#FFFDF7" transform="rotate(-12 4 4)"/>
+        <rect x="8" y="4" width="4.2" height="4.2" rx="1" fill="#F3EFE4" transform="rotate(15 10 6)"/>
+        <rect x="18" y="3" width="104" height="6" rx="3" fill="rgba(255,255,255,0.13)"/>
+        <rect id="hud-crumb-bar" x="18" y="3" width="0" height="6" rx="3" fill="#FFFDF7"/>
+      </g>
+    </svg>
+  </div>
+
+  <!-- 中央：鍋から和皿までの調理進行＋火加減3段階（弱火・中火・強火）図形ゲージ -->
+  <div class="hud-panel" id="progress-panel">
+    <svg width="100%" height="36" viewBox="0 0 380 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <!-- 左端：土鍋シルエット -->
+      <g transform="translate(4, 7)">
+        <path d="M3 10 H25 L23 20 C22.5 22 20 23 14 23 C8 23 5.5 22 5 20 Z" fill="#4A3A31" stroke="#D8C2A8" stroke-width="1.3"/>
+        <path d="M1 10 H27" stroke="#D8C2A8" stroke-width="2" stroke-linecap="round"/>
+        <path d="M9 5 Q10 2 9 0 M14 5 Q15 2 14 0 M19 5 Q20 2 19 0" stroke="rgba(255,255,255,0.6)" stroke-width="1.3" stroke-linecap="round"/>
+      </g>
+
+      <!-- 進行レール -->
+      <rect x="40" y="15" width="296" height="6" rx="3" fill="rgba(255,255,255,0.15)"/>
+      <rect id="hud-time-fill" x="40" y="15" width="0" height="6" rx="3" fill="url(#fireGrad)"/>
+      <defs>
+        <linearGradient id="fireGrad" x1="40" y1="0" x2="336" y2="0" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#4FC3F7"/>
+          <stop offset="45%" stop-color="#FFB74D"/>
+          <stop offset="100%" stop-color="#FF5722"/>
+        </linearGradient>
+      </defs>
+
+      <!-- 第1段階（弱火）マーカー -->
+      <g id="hud-fire-1" transform="translate(52, 2)">
+        <path d="M5 10 C2 10 1 7 3 4 C4 2 5 1 5 0 C6 2 8 4 8 7 C8 9 7 10 5 10 Z" fill="#4FC3F7"/>
+      </g>
+      <!-- 第2段階（中火 33%）マーカー -->
+      <line x1="138.6" y1="11" x2="138.6" y2="25" stroke="rgba(255,255,255,0.35)" stroke-width="1.5"/>
+      <g id="hud-fire-2" transform="translate(131, 1)" opacity="0.38">
+        <path d="M5 11 C2 11 1 8 3 4 C4 2 5 1 5 0 C6 2 8 4 8 8 C8 10 7 11 5 11 Z" fill="#FFA726"/>
+        <path d="M11 11 C9 11 8 8.5 9.5 5.5 C10.5 4 11 3 11 2 C12 3.5 13.5 5.5 13.5 8.5 C13.5 10 12.5 11 11 11 Z" fill="#FFCA28"/>
+      </g>
+      <!-- 第3段階（強火 66%）マーカー -->
+      <line x1="237.3" y1="11" x2="237.3" y2="25" stroke="rgba(255,255,255,0.35)" stroke-width="1.5"/>
+      <g id="hud-fire-3" transform="translate(226, 0)" opacity="0.38">
+        <path d="M5 12 C2 12 1 8 3 4 C4 2 5 0 5 0 C6 2 8 5 8 8 C8 10.5 7 12 5 12 Z" fill="#FF5722"/>
+        <path d="M11 12 C8 12 7 8 9 3.5 C10 1.5 11 0 11 0 C12 2 14 5 14 8.5 C14 10.5 13 12 11 12 Z" fill="#FF9800"/>
+        <path d="M17 12 C15 12 14 9 15.5 5.5 C16.5 4 17 2.5 17 2.5 C18 4 19.5 6 19.5 9 C19.5 11 18.5 12 17 12 Z" fill="#FFC107"/>
+      </g>
+
+      <!-- 進行中のミニ豆腐マーカー -->
+      <rect id="hud-runner-tofu" x="34" y="12" width="12" height="12" rx="2" fill="#FFFDF8" stroke="#8D6E63" stroke-width="1.2"/>
+
+      <!-- 右端：盛り付け和皿シルエット -->
+      <g transform="translate(344, 9)">
+        <ellipse cx="14" cy="12" rx="14" ry="6.5" fill="#2B5B84" stroke="#BFDDF5" stroke-width="1.4"/>
+        <ellipse cx="14" cy="12" rx="8.5" ry="3.5" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="1"/>
+      </g>
+    </svg>
+  </div>
+
+  <!-- 右：サウンドON/OFFアイコンボタン（文字ゼロ） -->
+  <button id="sound-btn" aria-label="sound">
+    <svg id="sound-icon-on" width="24" height="24" viewBox="0 0 24 24" fill="none">
+      <path d="M4 9H8L13 4V20L8 15H4V9Z" fill="#FFF3E0"/>
+      <path d="M16.5 8.5C17.8 9.8 18.5 11 18.5 12C18.5 13 17.8 14.2 16.5 15.5" stroke="#FFF3E0" stroke-width="2" stroke-linecap="round"/>
+      <path d="M19.2 5.8C21.2 7.8 22 9.9 22 12C22 14.1 21.2 16.2 19.2 18.2" stroke="#FFF3E0" stroke-width="2" stroke-linecap="round"/>
+    </svg>
+    <svg id="sound-icon-off" width="24" height="24" viewBox="0 0 24 24" fill="none" style="display:none">
+      <path d="M4 9H8L13 4V20L8 15H4V9Z" fill="rgba(255,243,224,0.45)"/>
+      <line x1="16" y1="9" x2="22" y2="15" stroke="#FF8A65" stroke-width="2.2" stroke-linecap="round"/>
+      <line x1="22" y1="9" x2="16" y2="15" stroke="#FF8A65" stroke-width="2.2" stroke-linecap="round"/>
+    </svg>
+  </button>
+</div>
+
+<!-- 初回ドラッグ操作を直感的に伝える光る8の字スライダー図形（最初のドラッグで消滅） -->
+<div id="gesture-guide">
+  <svg width="180" height="110" viewBox="0 0 180 110" fill="none">
+    <path d="M45 55 C45 28, 82 28, 90 55 C98 82, 135 82, 135 55 C135 28, 98 28, 90 55 C82 82, 45 82, 45 55 Z"
+          stroke="rgba(255,250,235,0.55)" stroke-width="3" stroke-dasharray="7 7"/>
+    <circle id="guide-dot" cx="90" cy="55" r="16" fill="rgba(255,252,240,0.88)" stroke="#FFB74D" stroke-width="3"/>
+    <circle id="guide-ring" cx="90" cy="55" r="24" stroke="rgba(255,252,240,0.45)" stroke-width="2"/>
+  </svg>
+</div>
+
+<!-- 決着後のリトライボタン（文字ゼロ：回転矢印アイコンのみ） -->
+<div id="retry-wrap">
+  <button id="retry-btn" aria-label="retry">
+    <svg width="44" height="44" viewBox="0 0 44 44" fill="none">
+      <path d="M33 22A11 11 0 1 1 29.5 13.8" stroke="#FFFDF7" stroke-width="4" stroke-linecap="round"/>
+      <path d="M30 7V15H22" stroke="#FFFDF7" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  </button>
+</div>
+
+<!-- Three.js CDN（フォールバック付き） -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"
+        onerror="var s=document.createElement('script');s.src='https://unpkg.com/three@0.128.0/build/three.min.js';document.head.appendChild(s);"></script>
+
+<script>
+(function() {
+  'use strict';
+
+  // ============================================================================
+  // 1. 定数・物量数値指定・状態ID定義
+  // ============================================================================
+  const CONFIG = {
+    STAGE_DURATION: 45.0,           // 全体調理時間 45秒
+    PHASE_TIMES: [0.0, 15.0, 30.0], // 段階1:弱火(0-15s), 段階2:中火(15-30s), 段階3:強火(30-45s)
+    POT_INNER_RADIUS: 3.12,         // 鍋内側の可動半径
+    WATER_Y: 0.42,                  // 出汁水面の基準Y座標
+    SAFE_DRAG_SPEED: 8.2,           // 安全ドラッグ上限速度 (units/sec) これ以下なら絶対自壊しない
+    MAX_TOFU_SPEED: 22.0,           // 過剰高速ドラッグ時の最大追従速度 (units/sec)
+    STRESS_ACCUM_RATE: 0.25,        // 速度超過時の剪断過負荷蓄積レート
+    STRESS_DECAY_RATE: 1.45,        // 安全速度時の剪断歪み自然減衰レート
+
+    // 【物量の数値指定】すべて実在の3Dメッシュとしてこの最大個数まで実装・蓄積
+    MAX_STUCK_CHOPSTICKS: 24,       // 溜まるもの①：空振りして鍋縁に積み上がる箸の山 24膳（48本）
+    MAX_TOFU_CRUMBS: 40,            // 溜まるもの②：削れて出汁に浮遊・蓄積する白い豆腐欠片 40個
+    MAX_INGREDIENTS: 20,            // 溜まるもの③：鍋の具材 20個（初期6個＋上空からの落下追加14個）
+    MAX_BOIL_FOAM: 36,              // 溜まるもの④：強火＆空振り撹拌連鎖で鍋縁に溢れる吹きこぼれ泡 36個
+    TOFU_CORNERS: 8                 // 豆腐の8つの角パーツスロット
+  };
+
+  // 排他的到達状態ID（4種類：目標成立2種＋自動補正なしの目標不成立2種）
+  const END_STATES = {
+    NONE: 'STATE_PLAYING',
+    PRISTINE_TOFU: 'STATE_END_PRISTINE_TOFU',         // 目標成立①：角立ち極上豆腐＋薬味三種盛り（皿上で弾み鑑賞操作可）
+    ROUNDED_SURVIVOR: 'STATE_END_ROUNDED_SURVIVOR',   // 目標成立②：角丸ぷるぷる玉豆腐＋れんげ盛り（皿上で転がり操作可）
+    OVERLOAD_CRUMBLED: 'STATE_END_OVERLOAD_CRUMBLED', // 目標不成立①：過剰高速ドラッグによる過負荷自壊・崩れおぼろ鍋（豆腐操作不可・水面撹拌のみ）
+    EATEN_EMPTY: 'STATE_END_EATEN_EMPTY'              // 目標不成立②：無操作/被弾完敗・箸に持ち去られ空皿（豆腐消滅・空皿タップ音のみ）
+  };
+
+  // ============================================================================
+  // 2. 純粋状態遷移＆連鎖評価コア（実ゲームと検証アサーション関数の双方で共有）
+  // ============================================================================
+  function createLogicalState() {
+    return {
+      started: false,
+      elapsed: 0.0,
+      fireStage: 1, // 1:弱火, 2:中火, 3:強火
+      endState: END_STATES.NONE,
+      tofu: {
+        x: 0.0,
+        z: 0.0,
+        vx: 0.0,
+        vz: 0.0,
+        speed: 0.0,
+        radius: 0.66,
+        integrity: 1.0,
+        shearStress: 0.0,
+        stressState: 'STABLE', // 'STABLE' -> 'STRAINED' -> 'CRITICAL'
+        shapeClass: 'CUBIC',   // 'CUBIC' -> 'CHAMFERED' -> 'ROUNDED_BALL'
+        corners: [1, 1, 1, 1, 1, 1, 1, 1], // 1:INTACT, 0:CHIPPED
+        remainingCorners: 8,
+        roundness: 0.0,
+        glideInertia: 0.88,
+        tremorIntensity: 0.0,
+        hitDamage: 0.0,
+        selfCrumbleDamage: 0.0,
+        invulnTimer: 0.0,
+        alive: true
+      },
+      pot: {
+        baseFireHeat: 0.25,
+        agitationEnergy: 0.0,
+        boilState: 'SIMMERING', // 'SIMMERING' -> 'BOILING_OVER'
+        stuckChopsticksCount: 0,
+        floatingCrumbsCount: 0,
+        activeIngredientsCount: 6,
+        activeFoamCount: 0,
+        boilTriggeredDrops: 0
+      },
+      dish: {
+        status: 'WAITING',
+        hasGarnishSet: false,
+        hasSpoonAndCrumbs: false,
+        plateEmpty: true,
+        availableInteraction: 'DRAG_TOFU_IN_POT'
+      }
+    };
+  }
+
+  // 角スロットの削り処理（要素B発火 → 要素Cの豆腐形状・物理特性変化へ伝播）
+  function chipTofuCorners(state, count, dirX, dirZ, crumbSpawnCount, onChipCallback) {
+    const t = state.tofu;
+    let chippedNow = 0;
+    // 方向ベクトルに近い未欠損の角から優先して削る
+    const order = [0, 1, 2, 3, 4, 5, 6, 7].sort((a, b) => {
+      const ax = (a & 1) ? 1 : -1, az = (a & 4) ? 1 : -1;
+      const bx = (b & 1) ? 1 : -1, bz = (b & 4) ? 1 : -1;
+      const da = ax * dirX + az * dirZ;
+      const db = bx * dirX + bz * dirZ;
+      return db - da;
+    });
+    for (let i = 0; i < order.length && chippedNow < count; i++) {
+      const idx = order[i];
+      if (t.corners[idx] === 1) {
+        t.corners[idx] = 0;
+        chippedNow++;
+      }
+    }
+    t.remainingCorners = t.corners.reduce((acc, v) => acc + v, 0);
+
+    // 要素B：浮遊欠片の蓄積（最大40個）
+    const prevCrumbs = state.pot.floatingCrumbsCount;
+    state.pot.floatingCrumbsCount = Math.min(CONFIG.MAX_TOFU_CRUMBS, prevCrumbs + crumbSpawnCount);
+
+    // 要素C：豆腐本体の形状クラス・丸まり度・滑り慣性・震え強度への状態伝播
+    t.roundness = Math.min(1.0, (1.0 - t.integrity) * 1.15 + (8 - t.remainingCorners) * 0.085);
+    t.radius = 0.44 + 0.22 * Math.max(0.2, t.integrity);
+    t.glideInertia = 0.88 + t.roundness * 0.08;
+    t.tremorIntensity = t.roundness * 0.65 + (state.pot.stuckChopsticksCount / CONFIG.MAX_STUCK_CHOPSTICKS) * 0.45;
+
+    if (t.remainingCorners >= 7 && t.integrity >= 0.8) {
+      t.shapeClass = 'CUBIC';
+    } else if (t.remainingCorners >= 3 && t.integrity >= 0.4) {
+      t.shapeClass = 'CHAMFERED';
+    } else {
+      t.shapeClass = 'ROUNDED_BALL';
+    }
+
+    if (onChipCallback) {
+      onChipCallback(crumbSpawnCount, dirX, dirZ);
+    }
+  }
+
+  // 入力値と攻撃イベントを直接評価して状態遷移・連鎖を駆動する1ステップ関数
+  function evaluateCoreStep(state, input, attacks, dt, callbacks) {
+    if (state.endState !== END_STATES.NONE) return state.endState;
+    const t = state.tofu;
+    const pot = state.pot;
+
+    state.elapsed += dt;
+    if (t.invulnTimer > 0) t.invulnTimer = Math.max(0, t.invulnTimer - dt);
+
+    // 段階（3段階）の更新：弱火(1) → 中火(2) → 強火(3)
+    if (state.elapsed < CONFIG.PHASE_TIMES[1]) {
+      state.fireStage = 1;
+      pot.baseFireHeat = 0.25;
+    } else if (state.elapsed < CONFIG.PHASE_TIMES[2]) {
+      state.fireStage = 2;
+      pot.baseFireHeat = 0.55;
+    } else {
+      state.fireStage = 3;
+      pot.baseFireHeat = 0.82;
+    }
+
+    // ------------------------------------------------------------------------
+    // 【入力変数の直接評価】ポインタ座標 (targetX, targetZ) とドラッグ速度 (dragSpeed)
+    // ------------------------------------------------------------------------
+    if (input && input.active) {
+      const dx = input.targetX - t.x;
+      const dz = input.targetZ - t.z;
+      const dist = Math.hypot(dx, dz);
+      // 指自体のドラッグ速度が安全上限を超えている場合はその高速移動を反映、通常追従は安全速度域内で滑走
+      const allowedSpeed = input.dragSpeed > CONFIG.SAFE_DRAG_SPEED
+        ? Math.min(CONFIG.MAX_TOFU_SPEED, input.dragSpeed)
+        : Math.min(CONFIG.SAFE_DRAG_SPEED * 0.92, Math.max(4.5, input.dragSpeed));
+
+      if (dist > 0.001) {
+        const moveStep = Math.min(dist, allowedSpeed * dt);
+        const nx = dx / dist;
+        const nz = dz / dist;
+        t.vx = (moveStep / Math.max(dt, 1e-4)) * nx;
+        t.vz = (moveStep / Math.max(dt, 1e-4)) * nz;
+      } else {
+        // 指がその場で高速往復している場合も入力速度ベクトルを直接反映
+        t.vx *= 0.6;
+        t.vz *= 0.6;
+      }
+      // 実際の入力ドラッグ速度と移動速度の大きい方を剪断負荷評価に用いる
+      t.speed = Math.max(Math.hypot(t.vx, t.vz), Math.min(CONFIG.MAX_TOFU_SPEED, input.dragSpeed));
+    } else {
+      t.vx *= Math.pow(0.08, dt);
+      t.vz *= Math.pow(0.08, dt);
+      t.speed = Math.hypot(t.vx, t.vz);
+    }
+
+    t.x += t.vx * dt;
+    t.z += t.vz * dt;
+
+    // 鍋の内壁境界クランプ（丸い土鍋の縁でぷるんと跳ね返る）
+    const maxR = CONFIG.POT_INNER_RADIUS - t.radius;
+    const rFromCenter = Math.hypot(t.x, t.z);
+    if (rFromCenter > maxR && rFromCenter > 0.0001) {
+      const scale = maxR / rFromCenter;
+      t.x *= scale;
+      t.z *= scale;
+    }
+
+    // ------------------------------------------------------------------------
+    // 【状態伝播チェーン系統2】過剰ドラッグ速度 → 剪断歪み → 角剥離＆欠片蓄積 → 角丸化/過負荷自壊
+    // ------------------------------------------------------------------------
+    if (t.speed > CONFIG.SAFE_DRAG_SPEED) {
+      const excessSpeed = t.speed - CONFIG.SAFE_DRAG_SPEED;
+      t.shearStress += excessSpeed * CONFIG.STRESS_ACCUM_RATE * dt;
+      t.stressState = t.shearStress > 0.6 ? 'CRITICAL' : 'STRAINED';
+
+      while (t.shearStress >= 1.0 && t.alive) {
+        t.shearStress -= 1.0;
+        const dmg = 0.16;
+        t.selfCrumbleDamage += dmg;
+        t.integrity = Math.max(0, t.integrity - dmg);
+        const backX = t.speed > 0.01 ? -t.vx / (Math.hypot(t.vx, t.vz) || 1) : (Math.random() - 0.5);
+        const backZ = t.speed > 0.01 ? -t.vz / (Math.hypot(t.vx, t.vz) || 1) : (Math.random() - 0.5);
+        chipTofuCorners(state, 1, backX, backZ, 4, callbacks && callbacks.onSelfCrumble);
+
+        if (t.integrity <= 0.0001) {
+          t.integrity = 0;
+          t.alive = false;
+          break;
+        }
+      }
+    } else {
+      t.shearStress = Math.max(0, t.shearStress - CONFIG.STRESS_DECAY_RATE * dt);
+      t.stressState = t.shearStress > 0.25 ? 'STRAINED' : 'STABLE';
+    }
+
+    // ------------------------------------------------------------------------
+    // 【攻撃着弾判定＆状態伝播チェーン系統1】
+    // 回避成功 → 箸山蓄積(24)＆衝撃波 → 具材揺動(20)＆撹拌沸騰吹きこぼれ泡(36)
+    // ------------------------------------------------------------------------
+    if (t.alive && attacks && attacks.length > 0) {
+      for (let i = 0; i < attacks.length; i++) {
+        const atk = attacks[i];
+        if (!atk.justStruck) continue;
+
+        let distToAttack = Infinity;
+        if (atk.type === 'CHOPSTICKS') {
+          distToAttack = Math.hypot(t.x - atk.tx, t.z - atk.tz);
+        } else if (atk.type === 'LADLE') {
+          // 線分 (sx,sz)->(ex,ez) と豆腐中心との最短距離
+          const segDx = atk.ex - atk.sx;
+          const segDz = atk.ez - atk.sz;
+          const lenSq = segDx * segDx + segDz * segDz || 1;
+          const proj = Math.max(0, Math.min(1, ((t.x - atk.sx) * segDx + (t.z - atk.sz) * segDz) / lenSq));
+          const cx = atk.sx + proj * segDx;
+          const cz = atk.sz + proj * segDz;
+          distToAttack = Math.hypot(t.x - cx, t.z - cz);
+        }
+
+        const hitThreshold = atk.hitRadius + t.radius * 0.82;
+        if (distToAttack <= hitThreshold) {
+          // 被弾分岐
+          if (t.invulnTimer <= 0) {
+            const dmg = atk.type === 'LADLE' ? 0.26 : 0.22;
+            t.hitDamage += dmg;
+            t.integrity = Math.max(0, t.integrity - dmg);
+            t.invulnTimer = 0.42;
+            const pushX = (t.x - (atk.tx || 0)) || 0.5;
+            const pushZ = (t.z - (atk.tz || 0)) || 0.5;
+            const pLen = Math.hypot(pushX, pushZ) || 1;
+            chipTofuCorners(state, 2, pushX / pLen, pushZ / pLen, 6, (cnt, dx, dz) => {
+              if (callbacks && callbacks.onAttackHit) callbacks.onAttackHit(atk, cnt, dx, dz);
+            });
+
+            if (t.integrity <= 0.0001) {
+              t.integrity = 0;
+              t.alive = false;
+              break;
+            }
+          }
+        } else {
+          // 回避成功（空振り）分岐：要素B発火 → 箸の山蓄積＆鍋撹拌エネルギー上昇
+          if (atk.type === 'CHOPSTICKS') {
+            pot.stuckChopsticksCount = Math.min(CONFIG.MAX_STUCK_CHOPSTICKS, pot.stuckChopsticksCount + 1);
+          }
+          pot.agitationEnergy = Math.min(0.85, pot.agitationEnergy + (atk.type === 'LADLE' ? 0.28 : 0.18));
+          t.tremorIntensity = t.roundness * 0.65 + (pot.stuckChopsticksCount / CONFIG.MAX_STUCK_CHOPSTICKS) * 0.45;
+          if (callbacks && callbacks.onAttackDodged) {
+            callbacks.onAttackDodged(atk);
+          }
+        }
+      }
+    }
+
+    // 要素C：鍋撹拌エネルギー＋火加減による吹きこぼれ状態遷移と泡36個＆具材落下誘発
+    pot.agitationEnergy = Math.max(0, pot.agitationEnergy - 0.07 * dt);
+    const totalHeat = pot.baseFireHeat + pot.agitationEnergy;
+    if (totalHeat >= 0.92) {
+      const wasSimmering = pot.boilState !== 'BOILING_OVER';
+      pot.boilState = 'BOILING_OVER';
+      const targetFoam = Math.min(CONFIG.MAX_BOIL_FOAM, Math.floor(((totalHeat - 0.85) / 0.55) * CONFIG.MAX_BOIL_FOAM));
+      pot.activeFoamCount = Math.max(pot.activeFoamCount, Math.min(CONFIG.MAX_BOIL_FOAM, Math.max(12, targetFoam)));
+      if (wasSimmering) {
+        pot.boilTriggeredDrops++;
+        if (pot.activeIngredientsCount < CONFIG.MAX_INGREDIENTS) {
+          pot.activeIngredientsCount++;
+          if (callbacks && callbacks.onBoilOverChain) callbacks.onBoilOverChain();
+        }
+      }
+    } else {
+      pot.boilState = 'SIMMERING';
+      pot.activeFoamCount = Math.max(0, Math.floor(pot.activeFoamCount - 14 * dt));
+    }
+
+    // ------------------------------------------------------------------------
+    // 【排他的到達状態（4種類）の決定分岐】自動補正なし
+    // ------------------------------------------------------------------------
+    if (!t.alive || t.integrity <= 0) {
+      if (t.selfCrumbleDamage >= t.hitDamage) {
+        // 目標不成立①：過剰ドラッグ自壊による崩れおぼろ鍋
+        state.endState = END_STATES.OVERLOAD_CRUMBLED;
+        state.dish.status = 'FAILED_SELF_CRUMBLED';
+        state.dish.hasGarnishSet = false;
+        state.dish.hasSpoonAndCrumbs = false;
+        state.dish.plateEmpty = true;
+        state.dish.availableInteraction = 'STIR_BROTH_CRUMBS_ONLY';
+      } else {
+        // 目標不成立②：無操作または逃げ遅れ被弾による完敗・空皿
+        state.endState = END_STATES.EATEN_EMPTY;
+        state.dish.status = 'FAILED_TAKEN_BY_CHOPSTICKS';
+        state.dish.hasGarnishSet = false;
+        state.dish.hasSpoonAndCrumbs = false;
+        state.dish.plateEmpty = true;
+        state.dish.availableInteraction = 'TAP_EMPTY_PLATE_ONLY';
+      }
+      if (callbacks && callbacks.onReachEndState) callbacks.onReachEndState(state.endState);
+      return state.endState;
+    }
+
+    if (state.elapsed >= CONFIG.STAGE_DURATION) {
+      if (t.integrity >= 0.70 && t.remainingCorners >= 6) {
+        // 目標成立①：角立ち極上豆腐盛り（薬味3種トッピング追加＋弾み鑑賞操作解放）
+        state.endState = END_STATES.PRISTINE_TOFU;
+        state.dish.status = 'SERVED_PRISTINE_WITH_GARNISH';
+        state.dish.hasGarnishSet = true;
+        state.dish.hasSpoonAndCrumbs = false;
+        state.dish.plateEmpty = false;
+        state.dish.availableInteraction = 'BOUNCE_GARNISHED_TOFU';
+      } else {
+        // 目標成立②：角丸ぷるぷる玉豆腐盛り（れんげ＆小欠片添え＋皿上転がり操作解放）
+        state.endState = END_STATES.ROUNDED_SURVIVOR;
+        state.dish.status = 'SERVED_ROUNDED_WITH_SPOON';
+        state.dish.hasGarnishSet = false;
+        state.dish.hasSpoonAndCrumbs = true;
+        state.dish.plateEmpty = false;
+        state.dish.availableInteraction = 'ROLL_ROUND_TOFU_ON_DISH';
+      }
+      if (callbacks && callbacks.onReachEndState) callbacks.onReachEndState(state.endState);
+      return state.endState;
+    }
+
+    return state.endState;
+  }
+
+  // ============================================================================
+  // 3. 完了条件4：検証用アサーション関数（有効入力範囲内の3種の具体的入力値で検証）
+  // ============================================================================
+  function verifyStateTransitions() {
+    const dt = 0.05;
+    const scheduleStrikeTimes = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.5, 17.0, 19.5, 22.0, 25.0, 28.0, 31.0, 34.0, 37.0, 40.0, 43.0];
+
+    function runScenario(mode) {
+      const sim = createLogicalState();
+      sim.started = true;
+      let nextAtkIdx = 0;
+
+      for (let step = 0; step < 1000 && sim.endState === END_STATES.NONE; step++) {
+        const attacks = [];
+        let targetAttackX = 0.0;
+        let targetAttackZ = 0.0;
+
+        if (nextAtkIdx < scheduleStrikeTimes.length && sim.elapsed + dt >= scheduleStrikeTimes[nextAtkIdx]) {
+          // 箸は現在位置付近 (0, 0) を狙う
+          targetAttackX = 0.0;
+          targetAttackZ = 0.0;
+          attacks.push({
+            type: 'CHOPSTICKS',
+            tx: targetAttackX,
+            tz: targetAttackZ,
+            hitRadius: 0.52,
+            justStruck: true
+          });
+          nextAtkIdx++;
+        }
+
+        let input;
+        if (mode === 'MIN_NO_INPUT') {
+          // 具体的入力値①：無操作（最小値 dragSpeed = 0.0）
+          input = { active: false, targetX: 0.0, targetZ: 0.0, dragSpeed: 0.0 };
+        } else if (mode === 'MID_SAFE_EVADE') {
+          // 具体的入力値②：範囲中央の安全回避ドラッグ（予告輪から離れた位置へ dragSpeed = 4.8 <= 8.2 で滑走）
+          input = { active: true, targetX: 1.85, targetZ: -1.35, dragSpeed: 4.8 };
+        } else if (mode === 'MAX_OVERLOAD_DRAG') {
+          // 具体的入力値③：範囲最大側の過剰高速ドラッグ（dragSpeed = 19.5 > 8.2 で激しく往復）
+          const sign = (step % 10 < 5) ? 1 : -1;
+          input = { active: true, targetX: 2.5 * sign, targetZ: -2.2 * sign, dragSpeed: 19.5 };
+        }
+
+        evaluateCoreStep(sim, input, attacks, dt, null);
+      }
+      return sim;
+    }
+
+    const resNoInput = runScenario('MIN_NO_INPUT');
+    const resMidEvade = runScenario('MID_SAFE_EVADE');
+    const resMaxOverload = runScenario('MAX_OVERLOAD_DRAG');
+
+    const assertions = [
+      {
+        caseId: 1,
+        concreteInput: 'dragInput = { active: false, targetX: 0.0, targetZ: 0.0, dragSpeed: 0.0 }',
+        conditionFormula: 'distToAttack <= (atk.hitRadius + tofu.radius*0.82) -> tofu.integrity <= 0 && tofu.hitDamage > tofu.selfCrumbleDamage',
+        expectedStateId: END_STATES.EATEN_EMPTY,
+        actualStateId: resNoInput.endState,
+        structuralChange: 'tofu.alive=false, dish.plateEmpty=true（最後の豆腐片が箸に挟まれ上空退場、空の和皿に箸1膳のみ配置、豆腐操作ロック）',
+        passed: resNoInput.endState === END_STATES.EATEN_EMPTY && resNoInput.dish.plateEmpty === true
+      },
+      {
+        caseId: 2,
+        concreteInput: 'dragInput = { active: true, targetX: 1.85, targetZ: -1.35, dragSpeed: 4.8 }',
+        conditionFormula: 'distToAttack > hitThreshold && dragSpeed <= 8.2 -> elapsed >= 45.0 && tofu.integrity >= 0.70 && remainingCorners >= 6',
+        expectedStateId: END_STATES.PRISTINE_TOFU,
+        actualStateId: resMidEvade.endState,
+        structuralChange: 'dish.hasGarnishSet=true, stuckChopsticks>0（カメラが和皿へ3D移動、角立ち豆腐におろし生姜・刻みネギ・削り節メッシュ追加、弾み鑑賞操作解放）',
+        passed: resMidEvade.endState === END_STATES.PRISTINE_TOFU && resMidEvade.dish.hasGarnishSet === true
+      },
+      {
+        caseId: 3,
+        concreteInput: 'dragInput = { active: true, targetX: ±2.5, targetZ: ∓2.2, dragSpeed: 19.5 }',
+        conditionFormula: 'dragSpeed > 8.2 -> shearStress >= 1.0 連続発火 -> tofu.integrity <= 0 && tofu.selfCrumbleDamage >= tofu.hitDamage',
+        expectedStateId: END_STATES.OVERLOAD_CRUMBLED,
+        actualStateId: resMaxOverload.endState,
+        structuralChange: 'tofu.alive=false, floatingCrumbsCount>0, interaction=STIR_BROTH_CRUMBS_ONLY（豆腐本体消滅、カメラ土鍋残留、出汁に白い欠片群のみ浮遊）',
+        passed: resMaxOverload.endState === END_STATES.OVERLOAD_CRUMBLED && !resMaxOverload.tofu.alive && resMaxOverload.pot.floatingCrumbsCount > 0
+      }
+    ];
+
+    const allPassed = assertions.every(a => a.passed);
+    if (!allPassed) {
+      console.error('State transition verification failed:', assertions);
+    }
+    return { allPassed, assertions };
+  }
+  window.verifyStateTransitions = verifyStateTransitions;
+
+  // ============================================================================
+  // 4. Web Audio API プロシージャル効果音シンセサイザー（外部音源ゼロ・コミカル演出）
+  // ============================================================================
+  const SoundFX = {
+    ctx: null,
+    muted: false,
+    lastBubbleTime: 0,
+    lastStrainTime: 0,
+
+    init() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) this.ctx = new AC();
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume();
+      }
+    },
+
+    playPop(freqBase = 520, dur = 0.09, vol = 0.16) {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freqBase, now);
+      osc.frequency.exponentialRampToValueAtTime(freqBase * 1.75, now + dur * 0.45);
+      osc.frequency.exponentialRampToValueAtTime(freqBase * 0.85, now + dur);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(vol, now + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + dur + 0.01);
+    },
+
+    playChipCrumble() {
+      // 角が欠けるときのポップで可愛いマリンバ風音
+      this.playPop(580 + Math.random() * 140, 0.11, 0.2);
+      setTimeout(() => this.playPop(780 + Math.random() * 160, 0.08, 0.14), 38);
+    },
+
+    playChopstickMiss() {
+      // 箸が空を切って水しぶき＋鍋縁にカチャッと積もる音
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      // 水しぶきノイズ
+      const bufSize = Math.floor(this.ctx.sampleRate * 0.14);
+      const buf = this.ctx.createBuffer(1, bufSize, this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < bufSize; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufSize * 0.35));
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = buf;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 950;
+      filter.Q.value = 1.4;
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime(0.18, now);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      noise.connect(filter).connect(nGain).connect(this.ctx.destination);
+      noise.start(now);
+
+      // 木の箸がカチャッと積もるクリック音
+      const osc = this.ctx.createOscillator();
+      const oGain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(1180 + Math.random() * 240, now + 0.05);
+      osc.frequency.exponentialRampToValueAtTime(620, now + 0.11);
+      oGain.gain.setValueAtTime(0.001, now + 0.05);
+      oGain.gain.linearRampToValueAtTime(0.16, now + 0.058);
+      oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      osc.connect(oGain).connect(this.ctx.destination);
+      osc.start(now + 0.05);
+      osc.stop(now + 0.13);
+    },
+
+    playLadleSweep() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const bufSize = Math.floor(this.ctx.sampleRate * 0.32);
+      const buf = this.ctx.createBuffer(1, bufSize, this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < bufSize; i++) {
+        const env = Math.sin((i / bufSize) * Math.PI);
+        data[i] = (Math.random() * 2 - 1) * env;
+      }
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = buf;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(420, now);
+      filter.frequency.linearRampToValueAtTime(1100, now + 0.16);
+      filter.frequency.linearRampToValueAtTime(360, now + 0.32);
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0.2;
+      noise.connect(filter).connect(gain).connect(this.ctx.destination);
+      noise.start(now);
+    },
+
+    playStrainWobble() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      if (now - this.lastStrainTime < 0.13) return;
+      this.lastStrainTime = now;
+      this.playPop(340 + Math.random() * 90, 0.07, 0.11);
+    },
+
+    playSimmerBubble(stage) {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const interval = stage === 3 ? 0.16 : (stage === 2 ? 0.32 : 0.65);
+      if (now - this.lastBubbleTime < interval) return;
+      this.lastBubbleTime = now;
+      this.playPop(210 + Math.random() * 140, 0.06, 0.045 * stage);
+    },
+
+    playJingle(success) {
+      if (this.muted || !this.ctx) return;
+      const notes = success ? [523.25, 659.25, 783.99, 1046.5] : [440, 392, 349.23, 293.66];
+      notes.forEach((f, idx) => {
+        setTimeout(() => this.playPop(f, 0.22, 0.18), idx * 110);
+      });
+    },
+
+    playCeramicClink() {
+      if (this.muted || !this.ctx) return;
+      this.playPop(1420, 0.08, 0.15);
+    }
+  };
+
+  // ============================================================================
+  // 5. プロシージャルCanvasテクスチャ生成（文字ゼロ・高品質PBR用）
+  // ============================================================================
+  function makeWoodTexture() {
+    const c = document.createElement('canvas');
+    c.width = 512; c.height = 512;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#8b5a33';
+    ctx.fillRect(0, 0, 512, 512);
+    for (let y = 0; y < 512; y += 2) {
+      const wave = Math.sin(y * 0.04) * 10 + Math.sin(y * 0.13) * 4;
+      const shade = 115 + Math.floor(Math.sin((y + wave) * 0.09) * 22 + (Math.random() - 0.5) * 10);
+      ctx.fillStyle = `rgb(${shade + 32}, ${Math.floor(shade * 0.72)}, ${Math.floor(shade * 0.42)})`;
+      ctx.fillRect(0, y, 512, 2);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(3, 3);
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  function makeClayPotTexture() {
+    const c = document.createElement('canvas');
+    c.width = 256; c.height = 256;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#261e1a';
+    ctx.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 2400; i++) {
+      const x = Math.random() * 256;
+      const y = Math.random() * 256;
+      const v = 26 + Math.floor(Math.random() * 34);
+      ctx.fillStyle = `rgb(${v + 8},${v + 2},${v})`;
+      ctx.fillRect(x, y, 2, 2);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  function makeWagashiPlateTexture() {
+    // 藍染めの美しい和皿テクスチャ（文字ゼロ、幾何学唐草リングのみ）
+    const c = document.createElement('canvas');
+    c.width = 512; c.height = 512;
+    const ctx = c.getContext('2d');
+    const cx = 256, cy = 256;
+    const grad = ctx.createRadialGradient(cx, cy, 20, cx, cy, 250);
+    grad.addColorStop(0, '#f4f8fb');
+    grad.addColorStop(0.62, '#dce9f5');
+    grad.addColorStop(0.82, '#285680');
+    grad.addColorStop(0.95, '#193a59');
+    grad.addColorStop(1.0, '#3a2e25');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 512);
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 196, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, 152, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 青海波風の円弧模様
+    ctx.strokeStyle = 'rgba(230,244,255,0.5)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      const px = cx + Math.cos(a) * 174;
+      const py = cy + Math.sin(a) * 174;
+      ctx.beginPath();
+      ctx.arc(px, py, 14, a - 1.1, a + 1.1);
+      ctx.stroke();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  // ============================================================================
+  // 6. Three.js 真3Dシーン構築（PerspectiveCamera, PBR, 環境光IBL, 影, ACES）
+  // ============================================================================
+  function bootGame() {
+    if (typeof THREE === 'undefined') {
+      setTimeout(bootGame, 60);
+      return;
+    }
+
+    // 起動時に完了条件4のアサーション検証を実行（結果をwindow.LAST_VERIFICATIONに保持）
+    window.LAST_VERIFICATION = verifyStateTransitions();
+
+    const container = document.getElementById('canvas-container');
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x21150e);
+    scene.fog = new THREE.FogExp2(0x21150e, 0.026);
+
+    // 透視投影カメラ（操作と段階に応じて3D空間をダイナミックに移動し遠近が変化）
+    const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 80);
+    const camPos = new THREE.Vector3(0, 7.6, 6.4);
+    const camLook = new THREE.Vector3(0, 0.35, 0.1);
+    camera.position.copy(camPos);
+    camera.lookAt(camLook);
+
+    // PMREMGenerator によるプロシージャル暖色室内環境マップ（PBRツヤ・反射用）
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0x3a281c);
+    const ceilingLightMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(18, 18),
+      new THREE.MeshBasicMaterial({ color: 0xfff2dc, side: THREE.DoubleSide })
+    );
+    ceilingLightMesh.position.set(0, 9, -2);
+    ceilingLightMesh.rotation.x = Math.PI / 2;
+    envScene.add(ceilingLightMesh);
+
+    const sideWindowMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(12, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffdfb8, side: THREE.DoubleSide })
+    );
+    sideWindowMesh.position.set(-9, 5, 3);
+    sideWindowMesh.rotation.y = Math.PI / 2;
+    envScene.add(sideWindowMesh);
+
+    const envRT = pmrem.fromScene(envScene, 0.04);
+    scene.environment = envRT.texture;
+    pmrem.dispose();
+
+    // ライティング（環境光＋メイン太陽光シャドウ＋コンロ火加減PointLight）
+    const hemiLight = new THREE.HemisphereLight(0xfff6e8, 0x593a24, 0.68);
+    scene.add(hemiLight);
+
+    const dirLight = new THREE.DirectionalLight(0xfff5e4, 1.18);
+    dirLight.position.set(-4.5, 11.5, 6.0);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 2048;
+    dirLight.shadow.mapSize.height = 2048;
+    dirLight.shadow.camera.near = 1.0;
+    dirLight.shadow.camera.far = 28.0;
+    const dCam = 10.5;
+    dirLight.shadow.camera.left = -dCam;
+    dirLight.shadow.camera.right = dCam;
+    dirLight.shadow.camera.top = dCam;
+    dirLight.shadow.camera.bottom = -dCam;
+    dirLight.shadow.bias = -0.0005;
+    scene.add(dirLight);
+
+    const stoveLight = new THREE.PointLight(0x4fc3f7, 0.9, 10);
+    stoveLight.position.set(0, -0.35, 0);
+    scene.add(stoveLight);
+
+    // ==========================================================================
+    // 7. 地面（木製食卓）・卓上コンロ・炎リング・黒釉土鍋・盛り付け和皿の真3D造形
+    // ==========================================================================
+    const woodTex = makeWoodTexture();
+    const tableMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(30, 0.8, 22),
+      new THREE.MeshStandardMaterial({ map: woodTex, roughness: 0.62, metalness: 0.04 })
+    );
+    tableMesh.position.set(2.2, -1.32, 0);
+    tableMesh.receiveShadow = true;
+    scene.add(tableMesh);
+
+    // カセットコンロ＆五徳
+    const stoveGroup = new THREE.Group();
+    stoveGroup.position.set(0, -0.92, 0);
+    const stoveBody = new THREE.Mesh(
+      new THREE.BoxGeometry(5.6, 0.42, 4.9),
+      new THREE.MeshStandardMaterial({ color: 0x2b2623, roughness: 0.4, metalness: 0.65 })
+    );
+    stoveBody.castShadow = true;
+    stoveBody.receiveShadow = true;
+    stoveGroup.add(stoveBody);
+
+    const burnerRing = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.85, 2.05, 0.25, 28),
+      new THREE.MeshStandardMaterial({ color: 0x1a1715, roughness: 0.5, metalness: 0.8 })
+    );
+    burnerRing.position.y = 0.26;
+    stoveGroup.add(burnerRing);
+
+    // 立体炎コーン群（36本：火加減3段階に応じてサイズ・色・本数が変化）
+    const flameCones = [];
+    const flameGeo = new THREE.ConeGeometry(0.11, 0.45, 8);
+    for (let i = 0; i < 36; i++) {
+      const a = (i / 36) * Math.PI * 2;
+      const fMat = new THREE.MeshBasicMaterial({ color: 0x4fc3f7, transparent: true, opacity: 0.85 });
+      const cone = new THREE.Mesh(flameGeo, fMat);
+      cone.position.set(Math.cos(a) * 1.92, 0.42, Math.sin(a) * 1.92);
+      cone.rotation.z = -Math.cos(a) * 0.48;
+      cone.rotation.x = Math.sin(a) * 0.48;
+      stoveGroup.add(cone);
+      flameCones.push({ mesh: cone, angle: a, phase: Math.random() * Math.PI * 2 });
+    }
+    scene.add(stoveGroup);
+
+    // 重厚な黒釉土鍋（LatheGeometry による肉厚回転体＋持ち手耳2つ）
+    const clayTex = makeClayPotTexture();
+    const potMat = new THREE.MeshStandardMaterial({
+      map: clayTex,
+      color: 0x332822,
+      roughness: 0.34,
+      metalness: 0.08
+    });
+    const potPoints = [
+      new THREE.Vector2(0.0, -0.58),
+      new THREE.Vector2(2.65, -0.58),
+      new THREE.Vector2(3.28, -0.15),
+      new THREE.Vector2(3.56, 0.58),
+      new THREE.Vector2(3.78, 0.88),
+      new THREE.Vector2(3.68, 0.98),
+      new THREE.Vector2(3.38, 0.92),
+      new THREE.Vector2(3.22, 0.48),
+      new THREE.Vector2(2.92, -0.22),
+      new THREE.Vector2(2.45, -0.44),
+      new THREE.Vector2(0.0, -0.44)
+    ];
+    const potGeo = new THREE.LatheGeometry(potPoints, 48);
+    const potMesh = new THREE.Mesh(potGeo, potMat);
+    potMesh.castShadow = true;
+    potMesh.receiveShadow = true;
+    scene.add(potMesh);
+
+    // 土鍋の左右の持ち手（耳）
+    const handleGeo = new THREE.TorusGeometry(0.52, 0.16, 12, 24, Math.PI);
+    [-1, 1].forEach(side => {
+      const h = new THREE.Mesh(handleGeo, potMat);
+      h.position.set(side * 3.58, 0.66, 0);
+      h.rotation.z = -side * Math.PI * 0.42;
+      h.rotation.x = Math.PI * 0.5;
+      h.castShadow = true;
+      scene.add(h);
+    });
+
+    // 出汁水面（リアルタイムに波紋と沸騰で3D頂点が上下する円盤メッシュ）
+    // 内部にも頂点を作るため Ring / Plane の代わりに極座標グリッド化した高分割 Plane を円形変形
+    const waterSeg = 34;
+    const waterGridGeo = new THREE.PlaneGeometry(6.68, 6.68, waterSeg, waterSeg);
+    waterGridGeo.rotateX(-Math.PI / 2);
+    const wPos = waterGridGeo.attributes.position;
+    const waterBaseXZ = [];
+    for (let i = 0; i < wPos.count; i++) {
+      let wx = wPos.getX(i);
+      let wz = wPos.getZ(i);
+      const r = Math.hypot(wx, wz);
+      if (r > 3.32) {
+        const s = 3.32 / r;
+        wx *= s; wz *= s;
+        wPos.setX(i, wx);
+        wPos.setZ(i, wz);
+      }
+      waterBaseXZ.push({ x: wx, z: wz, r: Math.hypot(wx, wz) });
+    }
+    waterGridGeo.computeVertexNormals();
+
+    const brothMat = new THREE.MeshPhysicalMaterial({
+      color: 0xd99b38,
+      emissive: 0x3b2206,
+      roughness: 0.14,
+      metalness: 0.02,
+      transparent: true,
+      opacity: 0.84,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.12
+    });
+    const brothMesh = new THREE.Mesh(waterGridGeo, brothMat);
+    brothMesh.position.y = CONFIG.WATER_Y;
+    brothMesh.receiveShadow = true;
+    scene.add(brothMesh);
+
+    // 盛り付け用の藍染め和皿（鍋の右隣 x = 6.6 に実在配置！カメラが3D移動してここへ盛り付ける）
+    const DISH_POS = new THREE.Vector3(6.6, -0.82, 0.25);
+    const dishGroup = new THREE.Group();
+    dishGroup.position.copy(DISH_POS);
+
+    // 木製敷板（ランチョン角盆）
+    const trayMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(4.4, 0.12, 4.4),
+      new THREE.MeshStandardMaterial({ color: 0x3d2718, roughness: 0.55 })
+    );
+    trayMesh.position.y = -0.04;
+    trayMesh.castShadow = true;
+    trayMesh.receiveShadow = true;
+    dishGroup.add(trayMesh);
+
+    const plateTex = makeWagashiPlateTexture();
+    const platePts = [
+      new THREE.Vector2(0.0, 0.04),
+      new THREE.Vector2(1.15, 0.05),
+      new THREE.Vector2(1.65, 0.22),
+      new THREE.Vector2(1.82, 0.34),
+      new THREE.Vector2(1.75, 0.38),
+      new THREE.Vector2(1.10, 0.13),
+      new THREE.Vector2(0.0, 0.11)
+    ];
+    const plateGeo = new THREE.LatheGeometry(platePts, 48);
+    // 上から平面UV投影して和皿模様を綺麗に乗せる
+    const pPos = plateGeo.attributes.position;
+    const pUv = plateGeo.attributes.uv;
+    for (let i = 0; i < pPos.count; i++) {
+      const px = pPos.getX(i);
+      const pz = pPos.getZ(i);
+      pUv.setXY(i, 0.5 + px / 3.7, 0.5 + pz / 3.7);
+    }
+    const plateMesh = new THREE.Mesh(
+      plateGeo,
+      new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.2, metalness: 0.05 })
+    );
+    plateMesh.castShadow = true;
+    plateMesh.receiveShadow = true;
+    dishGroup.add(plateMesh);
+    scene.add(dishGroup);
+
+    // 到達状態ごとの専用3D構造要素（薬味セット / れんげ＆小欠片 / 空皿の置き箸）
+    const garnishGroup = new THREE.Group(); // 到達状態A専用
+    garnishGroup.visible = false;
+    // おろし生姜
+    const gingerMesh = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.17, 1),
+      new THREE.MeshStandardMaterial({ color: 0xf4cf58, roughness: 0.75 })
+    );
+    gingerMesh.scale.set(1.1, 0.65, 1.1);
+    garnishGroup.add(gingerMesh);
+    // 刻み青ネギの輪8個
+    const scallionRingMat = new THREE.MeshStandardMaterial({ color: 0x4caf50, roughness: 0.45 });
+    for (let i = 0; i < 8; i++) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.022, 6, 12), scallionRingMat);
+      ring.position.set((Math.random() - 0.5) * 0.42, 0.06 + Math.random() * 0.05, (Math.random() - 0.5) * 0.42);
+      ring.rotation.set(Math.PI * 0.5 + (Math.random() - 0.5) * 0.4, Math.random() * Math.PI, 0);
+      garnishGroup.add(ring);
+    }
+    // 削り節（花かつお片6枚）
+    const bonitoMat = new THREE.MeshStandardMaterial({ color: 0xc98c63, roughness: 0.6, side: THREE.DoubleSide });
+    const bonitoFlakes = [];
+    for (let i = 0; i < 6; i++) {
+      const flk = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.13, 3, 2), bonitoMat);
+      flk.position.set((Math.random() - 0.5) * 0.36, 0.12 + i * 0.018, (Math.random() - 0.5) * 0.36);
+      flk.rotation.set(0.5 + Math.random() * 0.5, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.5);
+      garnishGroup.add(flk);
+      bonitoFlakes.push(flk);
+    }
+    scene.add(garnishGroup);
+
+    // 到達状態B（丸豆腐サバイバー）専用：白い陶器れんげ＋皿添え小欠片
+    const survivorExtrasGroup = new THREE.Group();
+    survivorExtrasGroup.visible = false;
+    survivorExtrasGroup.position.copy(DISH_POS);
+    const ceramicWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf5f7fa, roughness: 0.18 });
+    const spoonBowl = new THREE.Mesh(
+      new THREE.SphereGeometry(0.32, 16, 12, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5),
+      new THREE.MeshStandardMaterial({ color: 0xf5f7fa, roughness: 0.18, side: THREE.DoubleSide })
+    );
+    spoonBowl.scale.set(1.35, 0.55, 0.9);
+    spoonBowl.position.set(0.82, 0.25, 0.45);
+    survivorExtrasGroup.add(spoonBowl);
+    const spoonHandle = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.06, 0.14), ceramicWhiteMat);
+    spoonHandle.position.set(1.35, 0.38, 0.62);
+    spoonHandle.rotation.z = 0.28;
+    spoonHandle.rotation.y = -0.32;
+    survivorExtrasGroup.add(spoonHandle);
+    for (let i = 0; i < 5; i++) {
+      const miniC = new THREE.Mesh(
+        new THREE.BoxGeometry(0.14, 0.11, 0.14),
+        new THREE.MeshStandardMaterial({ color: 0xfffdf8, roughness: 0.22 })
+      );
+      miniC.position.set(-0.65 + i * 0.22, 0.18, 0.58 + (i % 2) * 0.18);
+      miniC.rotation.set(Math.random(), Math.random(), Math.random());
+      survivorExtrasGroup.add(miniC);
+    }
+    scene.add(survivorExtrasGroup);
+
+    // 到達状態D（被弾完敗・空皿）専用：空の和皿の上にカチャンと置かれる箸1膳
+    const emptyPlateChopsticksGroup = new THREE.Group();
+    emptyPlateChopsticksGroup.visible = false;
+    emptyPlateChopsticksGroup.position.copy(DISH_POS);
+    for (let b = 0; b < 2; b++) {
+      const stick = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.028, 0.055, 3.1, 10),
+        new THREE.MeshStandardMaterial({ color: 0x6b2219, roughness: 0.28 })
+      );
+      stick.rotation.z = Math.PI * 0.5;
+      stick.rotation.y = 0.14 + b * 0.08;
+      stick.position.set(0.1, 0.37, -0.15 + b * 0.22);
+      stick.castShadow = true;
+      emptyPlateChopsticksGroup.add(stick);
+    }
+    scene.add(emptyPlateChopsticksGroup);
+
+    // ==========================================================================
+    // 8. 主役：真3Dソフトボディ＆角欠け角丸モーフィング絹ごし豆腐メッシュ
+    // ==========================================================================
+    const TOFU_W = 1.32, TOFU_H = 0.84, TOFU_D = 1.32;
+    const tofuGeo = new THREE.BoxGeometry(TOFU_W, TOFU_H, TOFU_D, 14, 10, 14);
+    const tofuBasePos = new Float32Array(tofuGeo.attributes.position.array);
+
+    const tofuMat = new THREE.MeshPhysicalMaterial({
+      color: 0xfffdf7,
+      emissive: 0x241c12,
+      emissiveIntensity: 0.22,
+      roughness: 0.17,
+      metalness: 0.0,
+      clearcoat: 0.45,
+      clearcoatRoughness: 0.22
+    });
+
+    const tofuMesh = new THREE.Mesh(tofuGeo, tofuMat);
+    tofuMesh.castShadow = true;
+    tofuMesh.receiveShadow = true;
+    tofuMesh.position.set(0, CONFIG.WATER_Y + 0.08, 0);
+    scene.add(tofuMesh);
+
+    // 豆腐のぷるぷる弾性バネ状態
+    const jiggle = {
+      ox: 0, oz: 0,
+      vx: 0, vz: 0,
+      bounceY: 0, bounceVy: 0,
+      cornerVisualLoss: [0, 0, 0, 0, 0, 0, 0, 0]
+    };
+
+    function updateTofuSoftbodyGeometry(state, time, dt) {
+      const t = state.tofu;
+      // 各角の視覚的削れ度を滑らかに補間
+      for (let c = 0; c < 8; c++) {
+        const targetLoss = t.corners[c] === 0 ? 1.0 : 0.0;
+        jiggle.cornerVisualLoss[c] += (targetLoss - jiggle.cornerVisualLoss[c]) * Math.min(1, dt * 10);
+      }
+
+      // 慣性バネ更新
+      const targetOx = -t.vx * 0.032;
+      const targetOz = -t.vz * 0.032;
+      jiggle.vx += (targetOx - jiggle.ox) * 175 * dt;
+      jiggle.vz += (targetOz - jiggle.oz) * 175 * dt;
+      jiggle.vx *= Math.exp(-9.5 * dt);
+      jiggle.vz *= Math.exp(-9.5 * dt);
+      jiggle.ox += jiggle.vx * dt;
+      jiggle.oz += jiggle.vz * dt;
+
+      jiggle.bounceVy += (-jiggle.bounceY * 190) * dt;
+      jiggle.bounceVy *= Math.exp(-8.0 * dt);
+      jiggle.bounceY += jiggle.bounceVy * dt;
+
+      // 終盤・角丸時の「ぷるぷる震え」と過負荷時の激しい歪み震え
+      const tremor = t.tremorIntensity * 0.028 + t.shearStress * 0.055;
+      const tremX = Math.sin(time * 43.0) * tremor;
+      const tremZ = Math.cos(time * 49.0) * tremor;
+
+      const posAttr = tofuGeo.attributes.position;
+      const hw = TOFU_W * 0.5, hh = TOFU_H * 0.5, hd = TOFU_D * 0.5;
+      const overallScale = 0.62 + 0.38 * Math.max(0.15, t.integrity);
+
+      for (let i = 0; i < posAttr.count; i++) {
+        const ix = i * 3;
+        let bx = tofuBasePos[ix];
+        let by = tofuBasePos[ix + 1];
+        let bz = tofuBasePos[ix + 2];
+
+        // 正規化座標 (-1..1)
+        const nx = bx / hw;
+        const ny = by / hh;
+        const nz = bz / hd;
+
+        // 該当象限の角スロット (0..7)
+        const octIdx = (nx >= 0 ? 1 : 0) | (ny >= 0 ? 2 : 0) | (nz >= 0 ? 4 : 0);
+        const cLoss = jiggle.cornerVisualLoss[octIdx];
+
+        // 楕円球ターゲット座標（角が削れて丸くなる先の形状）
+        const len = Math.hypot(nx, ny, nz) || 1;
+        const sphereX = (nx / len) * hw * 0.96;
+        const sphereY = (ny / len) * hh * 0.96;
+        const sphereZ = (nz / len) * hd * 0.96;
+
+        // 元々の絹ごし微小ベベル + 角欠け丸まりモーフィング
+        const cornerWeight = Math.pow(Math.abs(nx * nz), 0.65) * (0.35 + 0.65 * Math.abs(ny));
+        const morph = Math.min(1.0, 0.08 + t.roundness * 0.58 + cLoss * cornerWeight * 0.85);
+
+        let px = bx + (sphereX - bx) * morph;
+        let py = by + (sphereY - by) * morph;
+        let pz = bz + (sphereZ - bz) * morph;
+
+        // 高さに応じたぷるぷる剪断オフセット（底より上が大きく揺れる）
+        const hRatio = (ny + 1.0) * 0.5; // 0..1
+        const shearGain = hRatio * hRatio;
+        px += (jiggle.ox + tremX) * shearGain * 1.45;
+        pz += (jiggle.oz + tremZ) * shearGain * 1.45;
+
+        // スクワッシュ＆ストレッチ（体積保存バウンス）
+        const stretchY = 1.0 + jiggle.bounceY * 0.35 - t.shearStress * 0.14;
+        const stretchXZ = 1.0 / Math.sqrt(Math.max(0.55, stretchY));
+
+        posAttr.setXYZ(
+          i,
+          px * stretchXZ * overallScale,
+          py * stretchY * overallScale,
+          pz * stretchXZ * overallScale
+        );
+      }
+      posAttr.needsUpdate = true;
+      tofuGeo.computeVertexNormals();
+
+      // 過負荷時にほんのり危険な暖色ハイライトを混ぜる（非言語フィードバック）
+      if (t.shearStress > 0.15) {
+        tofuMat.emissive.setRGB(0.14 + t.shearStress * 0.38, 0.11, 0.07);
+      } else {
+        tofuMat.emissive.setRGB(0.14, 0.11, 0.07);
+      }
+    }
+
+    // ==========================================================================
+    // 9. 物量数値指定オブジェクト群の事前3Dメッシュ構築
+    // ==========================================================================
+
+    // (A) 溜まるもの①：空振りして鍋の縁に積み上がる「空振り箸の山」24膳（48本）
+    function createChopstickPairMesh() {
+      const pair = new THREE.Group();
+      const woodStickMat = new THREE.MeshStandardMaterial({ color: 0xd9a166, roughness: 0.38 });
+      const lacquerTopMat = new THREE.MeshStandardMaterial({ color: 0x7a1e16, roughness: 0.25 });
+      for (let s = -1; s <= 1; s += 2) {
+        const stickGroup = new THREE.Group();
+        const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.022, 2.3, 10), woodStickMat);
+        lower.position.y = 1.15;
+        lower.castShadow = true;
+        stickGroup.add(lower);
+
+        const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.042, 1.5, 10), lacquerTopMat);
+        upper.position.y = 3.05;
+        upper.castShadow = true;
+        stickGroup.add(upper);
+
+        stickGroup.position.x = s * 0.13;
+        stickGroup.rotation.z = -s * 0.035;
+        pair.add(stickGroup);
+      }
+      return pair;
+    }
+
+    const stuckChopsticksPool = [];
+    for (let i = 0; i < CONFIG.MAX_STUCK_CHOPSTICKS; i++) {
+      const mesh = createChopstickPairMesh();
+      mesh.visible = false;
+      scene.add(mesh);
+      // 手前〜左右の鍋縁アークに積み上がり、「箸の山の向こうで豆腐が震える」構図を作る配置角
+      const tNorm = i / Math.max(1, CONFIG.MAX_STUCK_CHOPSTICKS - 1);
+      // 手前側 (angle: PI*0.18 〜 PI*0.82) を中心に折り重なるように配置（中央視界は少し低めに寝かせて奥の豆腐を見せる）
+      const baseAngle = Math.PI * (0.14 + tNorm * 0.72) + ((i % 3) - 1) * 0.09;
+      const rimR = 3.22 + (i % 4) * 0.11;
+      stuckChopsticksPool.push({
+        mesh,
+        active: false,
+        settleAnim: 0,
+        targetX: Math.cos(baseAngle) * rimR,
+        targetZ: Math.sin(baseAngle) * rimR, // 正のZ＝カメラ手前側の鍋縁！
+        rotY: -baseAngle + (Math.random() - 0.5) * 0.5,
+        tiltOut: 0.68 + (i % 3) * 0.14,      // 外側へ斜めに倒れ掛かりプレイ視界を妨げない
+        crossTilt: ((i % 2 === 0) ? 1 : -1) * (0.28 + (i % 5) * 0.07)
+      });
+    }
+
+    // (B) 溜まるもの②：削れて出汁に浮かび続ける「白い豆腐の欠片」最大40個
+    const crumbPool = [];
+    const crumbGeo = new THREE.BoxGeometry(0.19, 0.16, 0.19);
+    const crumbMat = new THREE.MeshStandardMaterial({ color: 0xfffdf8, roughness: 0.2 });
+    for (let i = 0; i < CONFIG.MAX_TOFU_CRUMBS; i++) {
+      const m = new THREE.Mesh(crumbGeo, crumbMat);
+      m.castShadow = true;
+      m.visible = false;
+      scene.add(m);
+      crumbPool.push({
+        mesh: m,
+        state: 'INACTIVE', // 'INACTIVE' -> 'BALLISTIC_FLYING' -> 'FLOATING_ACCUMULATED'
+        x: 0, y: 0, z: 0,
+        vx: 0, vy: 0, vz: 0,
+        rx: 0, ry: 0, rz: 0,
+        phase: Math.random() * Math.PI * 2
+      });
+    }
+    let nextCrumbCursor = 0;
+
+    function spawnFloatingCrumbs(count, originX, originZ, dirX, dirZ) {
+      for (let k = 0; k < count; k++) {
+        const c = crumbPool[nextCrumbCursor % CONFIG.MAX_TOFU_CRUMBS];
+        nextCrumbCursor++;
+        c.state = 'BALLISTIC_FLYING';
+        c.x = originX + (Math.random() - 0.5) * 0.45;
+        c.y = CONFIG.WATER_Y + 0.35 + Math.random() * 0.2;
+        c.z = originZ + (Math.random() - 0.5) * 0.45;
+        const spreadAngle = Math.atan2(dirZ, dirX) + (Math.random() - 0.5) * 1.5;
+        const spd = 1.6 + Math.random() * 2.4;
+        c.vx = Math.cos(spreadAngle) * spd;
+        c.vy = 2.6 + Math.random() * 2.0;
+        c.vz = Math.sin(spreadAngle) * spd;
+        c.rx = (Math.random() - 0.5) * 8;
+        c.ry = (Math.random() - 0.5) * 8;
+        c.mesh.scale.setScalar(0.75 + Math.random() * 0.5);
+        c.mesh.position.set(c.x, c.y, c.z);
+        c.mesh.visible = true;
+      }
+    }
+
+    // (C) 溜まるもの③：鍋の具材20個（花人参5・飾り切り椎茸5・斜め長ネギ5・春菊5）
+    function createCarrotFlowerMesh() {
+      const shape = new THREE.Shape();
+      const petals = 5;
+      for (let i = 0; i <= 60; i++) {
+        const a = (i / 60) * Math.PI * 2;
+        const r = 0.24 + 0.08 * Math.cos(a * petals);
+        const px = Math.cos(a) * r;
+        const py = Math.sin(a) * r;
+        if (i === 0) shape.moveTo(px, py);
+        else shape.lineTo(px, py);
+      }
+      const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.1, bevelEnabled: true, bevelThickness: 0.025, bevelSize: 0.02, bevelSegments: 2 });
+      geo.rotateX(Math.PI / 2);
+      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xf05a1f, roughness: 0.35 }));
+      m.castShadow = true;
+      return m;
+    }
+
+    function createShiitakeMesh() {
+      const g = new THREE.Group();
+      const cap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.36, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.52),
+        new THREE.MeshStandardMaterial({ color: 0x4d2d18, roughness: 0.45 })
+      );
+      cap.scale.y = 0.58;
+      cap.castShadow = true;
+      g.add(cap);
+      // 白い十文字の飾り切り
+      const cutMat = new THREE.MeshStandardMaterial({ color: 0xf2e3c9, roughness: 0.55 });
+      for (let k = 0; k < 2; k++) {
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.045, 0.065), cutMat);
+        bar.position.y = 0.19;
+        bar.rotation.y = k * Math.PI * 0.5;
+        g.add(bar);
+      }
+      return g;
+    }
+
+    function createNegiMesh() {
+      const g = new THREE.Group();
+      const outer = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.18, 0.18, 0.52, 14),
+        new THREE.MeshStandardMaterial({ color: 0xf5f7ec, roughness: 0.32 })
+      );
+      outer.rotation.z = 0.42;
+      outer.rotation.x = Math.PI * 0.42;
+      outer.castShadow = true;
+      g.add(outer);
+      const inner = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.11, 0.11, 0.54, 12),
+        new THREE.MeshStandardMaterial({ color: 0xb7df75, roughness: 0.38 })
+      );
+      inner.rotation.copy(outer.rotation);
+      g.add(inner);
+      return g;
+    }
+
+    function createShungikuMesh() {
+      const g = new THREE.Group();
+      const leafMat = new THREE.MeshStandardMaterial({ color: 0x3b873e, roughness: 0.48, side: THREE.DoubleSide });
+      for (let l = 0; l < 3; l++) {
+        const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), leafMat);
+        leaf.scale.set(1.3, 0.22, 0.72);
+        leaf.position.set((l - 1) * 0.14, 0.03 * l, (l % 2) * 0.08);
+        leaf.rotation.y = (l - 1) * 0.55;
+        leaf.castShadow = true;
+        g.add(leaf);
+      }
+      return g;
+    }
+
+    const ingredientsPool = [];
+    for (let i = 0; i < CONFIG.MAX_INGREDIENTS; i++) {
+      let mesh;
+      if (i % 4 === 0) mesh = createCarrotFlowerMesh();
+      else if (i % 4 === 1) mesh = createShiitakeMesh();
+      else if (i % 4 === 2) mesh = createNegiMesh();
+      else mesh = createShungikuMesh();
+
+      // 水面落下予告の影リング
+      const shadowRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.22, 0.34, 24),
+        new THREE.MeshBasicMaterial({ color: 0xc5e1a5, transparent: true, opacity: 0.0, side: THREE.DoubleSide })
+      );
+      shadowRing.rotation.x = -Math.PI / 2;
+      shadowRing.position.y = CONFIG.WATER_Y + 0.015;
+      scene.add(shadowRing);
+
+      mesh.visible = false;
+      scene.add(mesh);
+      ingredientsPool.push({
+        mesh,
+        shadowRing,
+        active: false,
+        motionState: 'INACTIVE', // 'INACTIVE' -> 'FALLING' -> 'CALM_FLOAT' <-> 'WAVE_TOSSED'
+        x: 0, y: 0, z: 0,
+        vx: 0, vy: 0, vz: 0,
+        radius: 0.33,
+        bobPhase: Math.random() * Math.PI * 2,
+        wobbleAmp: 0
+      });
+    }
+
+    function activateInitialIngredients() {
+      for (let i = 0; i < CONFIG.MAX_INGREDIENTS; i++) {
+        const ing = ingredientsPool[i];
+        ing.shadowRing.material.opacity = 0;
+        if (i < 6) {
+          const a = (i / 6) * Math.PI * 2 + 0.3;
+          const r = 1.95 + (i % 2) * 0.45;
+          ing.active = true;
+          ing.motionState = 'CALM_FLOAT';
+          ing.x = Math.cos(a) * r;
+          ing.z = Math.sin(a) * r;
+          ing.y = CONFIG.WATER_Y + 0.04;
+          ing.vx = 0; ing.vy = 0; ing.vz = 0;
+          ing.wobbleAmp = 0;
+          ing.mesh.position.set(ing.x, ing.y, ing.z);
+          ing.mesh.visible = true;
+        } else {
+          ing.active = false;
+          ing.motionState = 'INACTIVE';
+          ing.mesh.visible = false;
+        }
+      }
+    }
+
+    function spawnFallingIngredient() {
+      const slot = ingredientsPool.find(g => !g.active);
+      if (!slot) return;
+      const a = Math.random() * Math.PI * 2;
+      const r = 0.6 + Math.random() * 1.95;
+      slot.active = true;
+      slot.motionState = 'FALLING';
+      slot.x = Math.cos(a) * r;
+      slot.z = Math.sin(a) * r;
+      slot.y = 4.6;
+      slot.vx = 0; slot.vy = -4.2; slot.vz = 0;
+      slot.mesh.position.set(slot.x, slot.y, slot.z);
+      slot.mesh.visible = true;
+      slot.shadowRing.position.set(slot.x, CONFIG.WATER_Y + 0.018, slot.z);
+      slot.shadowRing.material.opacity = 0.72;
+    }
+
+    // (D) 溜まるもの④：吹きこぼれ泡クラスター（最大36個、鍋の縁にモコモコ溢れ出す）
+    const foamPool = [];
+    const foamGeo = new THREE.SphereGeometry(0.26, 12, 10);
+    const foamMat = new THREE.MeshStandardMaterial({
+      color: 0xfffcf2,
+      roughness: 0.25,
+      transparent: true,
+      opacity: 0.9
+    });
+    for (let i = 0; i < CONFIG.MAX_BOIL_FOAM; i++) {
+      const m = new THREE.Mesh(foamGeo, foamMat);
+      const a = (i / CONFIG.MAX_BOIL_FOAM) * Math.PI * 2 + (i % 2) * 0.06;
+      const rimR = 3.22 + (i % 3) * 0.16;
+      m.position.set(Math.cos(a) * rimR, 0.74 + (i % 2) * 0.1, Math.sin(a) * rimR);
+      m.scale.setScalar(0.001);
+      m.visible = false;
+      scene.add(m);
+      foamPool.push({ mesh: m, angle: a, phase: Math.random() * Math.PI * 2, currentScale: 0 });
+    }
+
+    // ==========================================================================
+    // 10. 迫る箸・おたまの3Dアクター＆「輪の予告」リングと水面衝撃波
+    // ==========================================================================
+    const activeAttacks = [];
+    const shockwaves = []; // { x, z, radius, strength }
+
+    function createChopstickAttackActor() {
+      const root = new THREE.Group();
+      // 水面の「輪の予告」：外側の収縮リング＋内側のターゲット輪
+      const outerRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.56, 0.65, 32),
+        new THREE.MeshBasicMaterial({ color: 0xff5722, transparent: true, opacity: 0.88, side: THREE.DoubleSide })
+      );
+      outerRing.rotation.x = -Math.PI / 2;
+
+      const innerDisc = new THREE.Mesh(
+        new THREE.RingGeometry(0.45, 0.53, 32),
+        new THREE.MeshBasicMaterial({ color: 0xffca28, transparent: true, opacity: 0.75, side: THREE.DoubleSide })
+      );
+      innerDisc.rotation.x = -Math.PI / 2;
+
+      // 上空から狙いを定める箸本体メッシュ
+      const pair = createChopstickPairMesh();
+      pair.position.y = 3.2;
+
+      root.add(outerRing);
+      root.add(innerDisc);
+      root.add(pair);
+      scene.add(root);
+      return { root, outerRing, innerDisc, pair };
+    }
+
+    function createLadleAttackActor() {
+      const root = new THREE.Group();
+      // おたまスイープ用の3連予告輪
+      const rings = [];
+      for (let k = 0; k < 3; k++) {
+        const rg = new THREE.Mesh(
+          new THREE.RingGeometry(0.68, 0.79, 32),
+          new THREE.MeshBasicMaterial({ color: 0xff9800, transparent: true, opacity: 0.75, side: THREE.DoubleSide })
+        );
+        rg.rotation.x = -Math.PI / 2;
+        root.add(rg);
+        rings.push(rg);
+      }
+
+      // 立体ステンレスおたまメッシュ
+      const ladleMesh = new THREE.Group();
+      const metalMat = new THREE.MeshStandardMaterial({ color: 0xdce2e8, roughness: 0.18, metalness: 0.88, side: THREE.DoubleSide });
+      const bowl = new THREE.Mesh(
+        new THREE.SphereGeometry(0.76, 20, 14, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5),
+        metalMat
+      );
+      bowl.castShadow = true;
+      ladleMesh.add(bowl);
+
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 3.2, 10), metalMat);
+      shaft.position.set(0, 1.45, -1.15);
+      shaft.rotation.x = -0.58;
+      shaft.castShadow = true;
+      ladleMesh.add(shaft);
+
+      const woodGrip = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.09, 0.08, 1.1, 10),
+        new THREE.MeshStandardMaterial({ color: 0x5c361d, roughness: 0.5 })
+      );
+      woodGrip.position.set(0, 2.75, -2.05);
+      woodGrip.rotation.x = -0.58;
+      ladleMesh.add(woodGrip);
+
+      root.add(ladleMesh);
+      scene.add(root);
+      return { root, rings, ladleMesh };
+    }
+
+    // 「ドラッグすれば必ず箸はよけられる」ことを保証する安全地帯付きスポーン制御
+    function spawnChopstickAttack(state) {
+      const warnDur = state.fireStage === 1 ? 1.24 : (state.fireStage === 2 ? 1.05 : 0.90);
+      let tx = state.tofu.x + (Math.random() - 0.5) * 0.65;
+      let tz = state.tofu.z + (Math.random() - 0.5) * 0.65;
+
+      // 既に予告中の他攻撃がある場合は重なりすぎず必ず鍋内に広い逃げ場を残す
+      if (activeAttacks.length > 0) {
+        const angle = Math.atan2(state.tofu.z, state.tofu.x) + Math.PI * (0.55 + Math.random() * 0.9);
+        const rad = 0.8 + Math.random() * 1.45;
+        tx = Math.cos(angle) * rad;
+        tz = Math.sin(angle) * rad;
+      }
+
+      const r = Math.hypot(tx, tz);
+      if (r > 2.25) {
+        tx *= 2.25 / r;
+        tz *= 2.25 / r;
+      }
+
+      const actor = createChopstickAttackActor();
+      actor.outerRing.position.set(tx, CONFIG.WATER_Y + 0.025, tz);
+      actor.innerDisc.position.set(tx, CONFIG.WATER_Y + 0.022, tz);
+      actor.pair.position.set(tx, 3.1, tz);
+      actor.pair.rotation.z = (Math.random() - 0.5) * 0.35;
+      actor.pair.rotation.x = -0.22;
+
+      activeAttacks.push({
+        type: 'CHOPSTICKS',
+        actor,
+        tx, tz,
+        hitRadius: 0.52,
+        timer: 0,
+        warnDur,
+        phase: 'WARN', // 'WARN' -> 'STRIKE' -> 'RECOVER'
+        justStruck: false
+      });
+    }
+
+    function spawnLadleAttack(state) {
+      const warnDur = state.fireStage === 2 ? 1.38 : 1.18;
+      // 鍋の中心から少しオフセットした弦を掬う（必ず反対側の半円が安全地帯として空く）
+      const dirAngle = Math.random() * Math.PI * 2;
+      const sideSign = Math.random() < 0.5 ? 1 : -1;
+      const offset = 0.75 * sideSign;
+      const perpX = -Math.sin(dirAngle) * offset;
+      const perpZ = Math.cos(dirAngle) * offset;
+      const sx = perpX - Math.cos(dirAngle) * 2.1;
+      const sz = perpZ - Math.sin(dirAngle) * 2.1;
+      const ex = perpX + Math.cos(dirAngle) * 2.1;
+      const ez = perpZ + Math.sin(dirAngle) * 2.1;
+
+      const actor = createLadleAttackActor();
+      for (let k = 0; k < 3; k++) {
+        const f = k / 2;
+        actor.rings[k].position.set(sx + (ex - sx) * f, CONFIG.WATER_Y + 0.022, sz + (ez - sz) * f);
+      }
+      actor.ladleMesh.position.set(sx, 3.0, sz);
+      actor.ladleMesh.rotation.y = Math.atan2(ex - sx, ez - sz);
+
+      activeAttacks.push({
+        type: 'LADLE',
+        actor,
+        sx, sz, ex, ez,
+        tx: (sx + ex) * 0.5,
+        tz: (sz + ez) * 0.5,
+        hitRadius: 0.74,
+        timer: 0,
+        warnDur,
+        phase: 'WARN',
+        justStruck: false
+      });
+    }
+
+    // 湯気＆過剰速度しぶきパーティクルプール
+    const steamParticles = [];
+    const steamGeo = new THREE.SphereGeometry(0.18, 8, 8);
+    for (let i = 0; i < 32; i++) {
+      const sm = new THREE.Mesh(
+        steamGeo,
+        new THREE.MeshBasicMaterial({ color: 0xfffaf0, transparent: true, opacity: 0.0, depthWrite: false })
+      );
+      scene.add(sm);
+      steamParticles.push({ mesh: sm, life: 0, maxLife: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, baseScale: 1 });
+    }
+    let steamCursor = 0;
+
+    function emitParticle(x, y, z, vy, scale, maxLife, colorHex) {
+      const p = steamParticles[steamCursor % steamParticles.length];
+      steamCursor++;
+      p.life = 0.001;
+      p.maxLife = maxLife;
+      p.x = x; p.y = y; p.z = z;
+      p.vx = (Math.random() - 0.5) * 0.6;
+      p.vy = vy;
+      p.vz = (Math.random() - 0.5) * 0.6;
+      p.baseScale = scale;
+      p.mesh.material.color.setHex(colorHex || 0xfffaf0);
+      p.mesh.position.set(x, y, z);
+    }
+
+    // 被弾完敗（STATE_END_EATEN_EMPTY）時の「最後の欠片を挟んで持ち去る箸」アクター
+    const takeawayChopsticks = createChopstickPairMesh();
+    takeawayChopsticks.visible = false;
+    scene.add(takeawayChopsticks);
+
+    // ==========================================================================
+    // 11. タップ＆ドラッグ入力管理（iPad Pro 2020 横画面マルチタッチ安全設計）
+    // ==========================================================================
+    const raycaster = new THREE.Raycaster();
+    const waterPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -CONFIG.WATER_Y);
+    const dishPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(DISH_POS.y + 0.35));
+    const intersectTmp = new THREE.Vector3();
+
+    const pointerState = {
+      active: false,
+      pointerId: null,
+      worldX: 0,
+      worldZ: 0,
+      prevWorldX: 0,
+      prevWorldZ: 0,
+      smoothedSpeed: 0,
+      justTapped: false
+    };
+
+    // 決着後の皿上インタラクション用変数
+    const postEndInteract = {
+      dishTofuX: 0,
+      dishTofuZ: 0,
+      dishTofuVx: 0,
+      dishTofuVz: 0,
+      dishRollRotX: 0,
+      dishRollRotZ: 0,
+      plateShake: 0,
+      transitionProgress: 0
+    };
+
+    let gameState = createLogicalState();
+    let attackSpawnTimer = 1.05;
+    let ladleSpawnTimer = 4.2;
+    let ingredientDropTimer = 3.5;
+
+    function screenToPlane(clientX, clientY, plane, outVec) {
+      const ndc = new THREE.Vector2(
+        (clientX / window.innerWidth) * 2 - 1,
+        -(clientY / window.innerHeight) * 2 + 1
+      );
+      camera.updateMatrixWorld();
+      raycaster.setFromCamera(ndc, camera);
+      return raycaster.ray.intersectPlane(plane, outVec);
+    }
+
+    const domCanvas = renderer.domElement;
+    const guideEl = document.getElementById('gesture-guide');
+    const retryWrapEl = document.getElementById('retry-wrap');
+
+    domCanvas.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      SoundFX.init();
+      if (pointerState.active) return;
+
+      pointerState.active = true;
+      pointerState.pointerId = e.pointerId;
+      pointerState.justTapped = true;
+
+      const targetPlane = (gameState.endState === END_STATES.PRISTINE_TOFU ||
+                           gameState.endState === END_STATES.ROUNDED_SURVIVOR ||
+                           gameState.endState === END_STATES.EATEN_EMPTY) ? dishPlane : waterPlane;
+
+      if (screenToPlane(e.clientX, e.clientY, targetPlane, intersectTmp)) {
+        pointerState.worldX = intersectTmp.x;
+        pointerState.worldZ = intersectTmp.z;
+        pointerState.prevWorldX = intersectTmp.x;
+        pointerState.prevWorldZ = intersectTmp.z;
+        pointerState.smoothedSpeed = 0;
+      }
+
+      if (!gameState.started && gameState.endState === END_STATES.NONE) {
+        gameState.started = true;
+        guideEl.classList.add('hidden');
+        SoundFX.playPop(640, 0.1, 0.15);
+      }
+
+      // 終了後の各到達状態固有のタップ反応
+      if (gameState.endState === END_STATES.PRISTINE_TOFU) {
+        // 到達状態A：極上角立ち豆腐がぷるんと大きく弾んで薬味が踊る！
+        jiggle.bounceVy = 4.2;
+        SoundFX.playPop(680, 0.14, 0.2);
+      } else if (gameState.endState === END_STATES.EATEN_EMPTY) {
+        // 到達状態D：空皿なので乾いた陶器の音が鳴り皿がわずかに揺れるのみ
+        postEndInteract.plateShake = 1.0;
+        SoundFX.playCeramicClink();
+      }
+    }, { passive: false });
+
+    window.addEventListener('pointermove', (e) => {
+      if (!pointerState.active || e.pointerId !== pointerState.pointerId) return;
+      e.preventDefault();
+
+      const targetPlane = (gameState.endState === END_STATES.PRISTINE_TOFU ||
+                           gameState.endState === END_STATES.ROUNDED_SURVIVOR ||
+                           gameState.endState === END_STATES.EATEN_EMPTY) ? dishPlane : waterPlane;
+
+      if (screenToPlane(e.clientX, e.clientY, targetPlane, intersectTmp)) {
+        pointerState.worldX = intersectTmp.x;
+        pointerState.worldZ = intersectTmp.z;
+      }
+    }, { passive: false });
+
+    function endPointer(e) {
+      if (!pointerState.active || e.pointerId !== pointerState.pointerId) return;
+      pointerState.active = false;
+      pointerState.pointerId = null;
+      pointerState.smoothedSpeed = 0;
+    }
+    window.addEventListener('pointerup', endPointer, { passive: false });
+    window.addEventListener('pointercancel', endPointer, { passive: false });
+
+    // サウンドボタン＆リトライボタン
+    document.getElementById('sound-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      SoundFX.init();
+      SoundFX.muted = !SoundFX.muted;
+      document.getElementById('sound-icon-on').style.display = SoundFX.muted ? 'none' : 'block';
+      document.getElementById('sound-icon-off').style.display = SoundFX.muted ? 'block' : 'none';
+    });
+
+    function resetGame() {
+      SoundFX.init();
+      SoundFX.playPop(560, 0.12, 0.18);
+      retryWrapEl.classList.remove('visible');
+
+      // 進行中攻撃アクターの破棄
+      while (activeAttacks.length > 0) {
+        const a = activeAttacks.pop();
+        scene.remove(a.actor.root);
+      }
+      shockwaves.length = 0;
+
+      // 蓄積オブジェクトのリセット
+      stuckChopsticksPool.forEach(sc => {
+        sc.active = false;
+        sc.mesh.visible = false;
+      });
+      crumbPool.forEach(c => {
+        c.state = 'INACTIVE';
+        c.mesh.visible = false;
+      });
+      nextCrumbCursor = 0;
+      foamPool.forEach(f => {
+        f.currentScale = 0;
+        f.mesh.visible = false;
+      });
+
+      garnishGroup.visible = false;
+      survivorExtrasGroup.visible = false;
+      emptyPlateChopsticksGroup.visible = false;
+      takeawayChopsticks.visible = false;
+
+      tofuMesh.visible = true;
+      tofuMesh.rotation.set(0, 0, 0);
+      jiggle.ox = 0; jiggle.oz = 0; jiggle.vx = 0; jiggle.vz = 0;
+      jiggle.bounceY = 0; jiggle.bounceVy = 2.2;
+      jiggle.cornerVisualLoss.fill(0);
+
+      postEndInteract.dishTofuX = 0;
+      postEndInteract.dishTofuZ = 0;
+      postEndInteract.dishTofuVx = 0;
+      postEndInteract.dishTofuVz = 0;
+      postEndInteract.dishRollRotX = 0;
+      postEndInteract.dishRollRotZ = 0;
+      postEndInteract.plateShake = 0;
+      postEndInteract.transitionProgress = 0;
+
+      gameState = createLogicalState();
+      gameState.started = true; // リトライ時は即スタート
+      guideEl.classList.add('hidden');
+      activateInitialIngredients();
+
+      attackSpawnTimer = 0.95;
+      ladleSpawnTimer = 4.0;
+      ingredientDropTimer = 3.2;
+    }
+
+    document.getElementById('retry-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      resetGame();
+    });
+
+    activateInitialIngredients();
+
+    // ==========================================================================
+    // 12. HUD（文字ゼロ純図形）の同期更新
+    // ==========================================================================
+    const hudTofuShape = document.getElementById('hud-tofu-shape');
+    const hudStressRing = document.getElementById('hud-stress-ring');
+    const hudChopstickBar = document.getElementById('hud-chopstick-bar');
+    const hudCrumbBar = document.getElementById('hud-crumb-bar');
+    const hudTimeFill = document.getElementById('hud-time-fill');
+    const hudRunnerTofu = document.getElementById('hud-runner-tofu');
+    const hudFire2 = document.getElementById('hud-fire-2');
+    const hudFire3 = document.getElementById('hud-fire-3');
+    const guideDot = document.getElementById('guide-dot');
+    const guideRing = document.getElementById('guide-ring');
+
+    function updateNonVerbalHUD(time) {
+      const t = gameState.tofu;
+      const pot = gameState.pot;
+
+      // 豆腐図形のサイズと角丸度が実際の3D豆腐と完全連動
+      const sz = 12 + 12 * Math.max(0, t.integrity);
+      const offset = 18 - sz * 0.5;
+      const rx = 2 + t.roundness * (sz * 0.45);
+      hudTofuShape.setAttribute('x', offset.toFixed(1));
+      hudTofuShape.setAttribute('y', offset.toFixed(1));
+      hudTofuShape.setAttribute('width', sz.toFixed(1));
+      hudTofuShape.setAttribute('height', sz.toFixed(1));
+      hudTofuShape.setAttribute('rx', rx.toFixed(1));
+      hudTofuShape.setAttribute('opacity', t.alive ? '1' : '0.18');
+
+      // 剪断過負荷リング
+      if (t.shearStress > 0.05 && gameState.endState === END_STATES.NONE) {
+        const dashOffset = 100.5 * (1 - Math.min(1, t.shearStress));
+        hudStressRing.setAttribute('stroke-dashoffset', dashOffset.toFixed(1));
+        hudStressRing.setAttribute('opacity', '0.95');
+      } else {
+        hudStressRing.setAttribute('opacity', '0');
+      }
+
+      // 蓄積①：箸の山（最大24膳）と 蓄積②：浮遊欠片（最大40個）
+      const chopW = (pot.stuckChopsticksCount / CONFIG.MAX_STUCK_CHOPSTICKS) * 104;
+      const crumbW = (pot.floatingCrumbsCount / CONFIG.MAX_TOFU_CRUMBS) * 104;
+      hudChopstickBar.setAttribute('width', chopW.toFixed(1));
+      hudCrumbBar.setAttribute('width', crumbW.toFixed(1));
+
+      // 調理進行バーと火加減アイコン3段階
+      const progress = Math.min(1, gameState.elapsed / CONFIG.STAGE_DURATION);
+      const barW = progress * 296;
+      hudTimeFill.setAttribute('width', barW.toFixed(1));
+      hudRunnerTofu.setAttribute('x', (34 + barW).toFixed(1));
+      hudRunnerTofu.setAttribute('rx', (2 + t.roundness * 4).toFixed(1));
+
+      hudFire2.setAttribute('opacity', gameState.fireStage >= 2 ? '1' : '0.32');
+      hudFire3.setAttribute('opacity', gameState.fireStage >= 3 ? '1' : '0.32');
+
+      // 初回ガイドの8の字アニメーション
+      if (!gameState.started) {
+        const gx = 90 + Math.sin(time * 2.3) * 42;
+        const gy = 55 + Math.sin(time * 4.6) * 20;
+        guideDot.setAttribute('cx', gx.toFixed(1));
+        guideDot.setAttribute('cy', gy.toFixed(1));
+        guideRing.setAttribute('cx', gx.toFixed(1));
+        guideRing.setAttribute('cy', gy.toFixed(1));
+      }
+    }
+
+    // ==========================================================================
+    // 13. メイン3Dアニメーション＆物理・連鎖ループ
+    // ==========================================================================
+    let prevTime = performance.now() * 0.001;
+
+    function animate(nowMs) {
+      requestAnimationFrame(animate);
+      const now = nowMs * 0.001;
+      const dt = Math.min(0.05, Math.max(0.001, now - prevTime));
+      prevTime = now;
+
+      // ポインタ移動速度の算出（60Hz / 120Hz ProMotion 両対応の指数平滑）
+      if (pointerState.active) {
+        const moveDist = Math.hypot(pointerState.worldX - pointerState.prevWorldX, pointerState.worldZ - pointerState.prevWorldZ);
+        const instSpeed = moveDist / dt;
+        pointerState.smoothedSpeed += (instSpeed - pointerState.smoothedSpeed) * (1 - Math.exp(-18 * dt));
+        pointerState.prevWorldX = pointerState.worldX;
+        pointerState.prevWorldZ = pointerState.worldZ;
+      } else {
+        pointerState.smoothedSpeed = 0;
+      }
+
+      // ------------------------------------------------------------------------
+      // A. プレイ中フェーズの更新
+      // ------------------------------------------------------------------------
+      if (gameState.started && gameState.endState === END_STATES.NONE) {
+        SoundFX.playSimmerBubble(gameState.fireStage);
+
+        // 段階に応じた箸・おたま・落下具材のスポーン制御
+        attackSpawnTimer -= dt;
+        if (attackSpawnTimer <= 0) {
+          spawnChopstickAttack(gameState);
+          // 第3段階（強火）では連続2膳同時差しの驚きも入る（安全逃げ場保証付き）
+          if (gameState.fireStage === 3 && Math.random() < 0.42) {
+            spawnChopstickAttack(gameState);
+          }
+          attackSpawnTimer = gameState.fireStage === 1 ? 1.55 : (gameState.fireStage === 2 ? 1.12 : 0.78);
+        }
+
+        if (gameState.fireStage >= 2) {
+          ladleSpawnTimer -= dt;
+          if (ladleSpawnTimer <= 0) {
+            spawnLadleAttack(gameState);
+            ladleSpawnTimer = gameState.fireStage === 2 ? 5.2 : 3.9;
+          }
+
+          ingredientDropTimer -= dt;
+          if (ingredientDropTimer <= 0 && gameState.pot.activeIngredientsCount < CONFIG.MAX_INGREDIENTS) {
+            gameState.pot.activeIngredientsCount++;
+            spawnFallingIngredient();
+            ingredientDropTimer = gameState.fireStage === 2 ? 3.2 : 2.1;
+          }
+        }
+
+        // 進行中の箸・おたまアクターの3Dアニメーション更新
+        for (let i = activeAttacks.length - 1; i >= 0; i--) {
+          const atk = activeAttacks[i];
+          atk.timer += dt;
+          atk.justStruck = false;
+
+          if (atk.phase === 'WARN') {
+            const p = Math.min(1, atk.timer / atk.warnDur);
+            if (atk.type === 'CHOPSTICKS') {
+              // 外側の輪が内側の輪へスーッと収縮し、上空の箸が狙いを定めて降りてくる
+              const ringScale = 2.25 - p * 1.32;
+              atk.actor.outerRing.scale.setScalar(ringScale);
+              atk.actor.outerRing.material.opacity = 0.35 + p * 0.6;
+              atk.actor.pair.position.y = 3.1 - p * 1.15;
+              // 箸先をパクパクさせる予備動作
+              const pinch = 0.14 - Math.sin(p * Math.PI * 3) * 0.04;
+              atk.actor.pair.children[0].position.x = -pinch;
+              atk.actor.pair.children[1].position.x = pinch;
+            } else {
+              // おたまの3連予告輪の脈動と接近
+              atk.actor.rings.forEach((rg, idx) => {
+                const pulse = 1.15 - ((p + idx * 0.2) % 1) * 0.28;
+                rg.scale.setScalar(pulse);
+              });
+              atk.actor.ladleMesh.position.y = 2.9 - p * 1.3;
+            }
+
+            if (atk.timer >= atk.warnDur) {
+              atk.phase = 'STRIKE';
+              atk.timer = 0;
+              atk.justStruck = true;
+            }
+          } else if (atk.phase === 'STRIKE') {
+            const sp = Math.min(1, atk.timer / 0.22);
+            if (atk.type === 'CHOPSTICKS') {
+              atk.actor.pair.position.y = CONFIG.WATER_Y + 0.05 + (1 - Math.sin(sp * Math.PI)) * 0.3;
+              atk.actor.pair.children[0].position.x = -0.05;
+              atk.actor.pair.children[1].position.x = 0.05;
+              atk.actor.outerRing.material.opacity = Math.max(0, 0.8 * (1 - sp * 2));
+              atk.actor.innerDisc.material.opacity = Math.max(0, 0.7 * (1 - sp * 2));
+            } else {
+              // おたまが水面をザブーンと掬いながら通過
+              const fx = atk.sx + (atk.ex - atk.sx) * sp;
+              const fz = atk.sz + (atk.ez - atk.sz) * sp;
+              atk.actor.ladleMesh.position.set(fx, CONFIG.WATER_Y - 0.12 + sp * 0.35, fz);
+              atk.actor.rings.forEach(rg => { rg.material.opacity = Math.max(0, 0.6 * (1 - sp * 1.5)); });
+            }
+
+            if (atk.timer >= 0.22) {
+              atk.phase = 'RECOVER';
+              atk.timer = 0;
+            }
+          } else if (atk.phase === 'RECOVER') {
+            const rp = Math.min(1, atk.timer / 0.25);
+            if (atk.type === 'CHOPSTICKS') {
+              atk.actor.pair.position.y = CONFIG.WATER_Y + 0.35 + rp * 3.2;
+            } else {
+              atk.actor.ladleMesh.position.y = CONFIG.WATER_Y + 0.25 + rp * 3.2;
+            }
+            if (rp >= 1) {
+              scene.remove(atk.actor.root);
+              activeAttacks.splice(i, 1);
+            }
+          }
+        }
+
+        // 過負荷ドラッグ中のしぶき＆警告音フィードバック
+        if (gameState.tofu.speed > CONFIG.SAFE_DRAG_SPEED) {
+          SoundFX.playStrainWobble();
+          if (Math.random() < 0.65) {
+            emitParticle(
+              gameState.tofu.x + (Math.random() - 0.5) * 0.9,
+              CONFIG.WATER_Y + 0.35,
+              gameState.tofu.z + (Math.random() - 0.5) * 0.9,
+              1.6 + Math.random() * 1.2,
+              0.45,
+              0.45,
+              0xffb74d
+            );
+          }
+        }
+
+        // コア状態遷移＆2系統の連鎖評価を実行
+        evaluateCoreStep(
+          gameState,
+          {
+            active: pointerState.active,
+            targetX: pointerState.worldX,
+            targetZ: pointerState.worldZ,
+            dragSpeed: pointerState.smoothedSpeed
+          },
+          activeAttacks,
+          dt,
+          {
+            onSelfCrumble: (cnt, dx, dz) => {
+              SoundFX.playChipCrumble();
+              jiggle.bounceVy = 2.6;
+              spawnFloatingCrumbs(cnt, gameState.tofu.x, gameState.tofu.z, dx, dz);
+              shockwaves.push({ x: gameState.tofu.x, z: gameState.tofu.z, radius: 0.1, strength: 0.45 });
+            },
+            onAttackHit: (atk, cnt, dx, dz) => {
+              SoundFX.playChipCrumble();
+              jiggle.bounceVy = 3.5;
+              spawnFloatingCrumbs(cnt, gameState.tofu.x, gameState.tofu.z, dx, dz);
+              shockwaves.push({ x: atk.tx, z: atk.tz, radius: 0.1, strength: 0.85 });
+            },
+            onAttackDodged: (atk) => {
+              // 箸が空を切るたび汁と具材が揺れ、空振りした箸が鍋縁の「箸の山」に積み上がる！
+              if (atk.type === 'CHOPSTICKS') {
+                SoundFX.playChopstickMiss();
+                const idx = gameState.pot.stuckChopsticksCount - 1;
+                if (idx >= 0 && idx < CONFIG.MAX_STUCK_CHOPSTICKS) {
+                  const slot = stuckChopsticksPool[idx];
+                  if (!slot.active) {
+                    slot.active = true;
+                    slot.settleAnim = 0.001;
+                    slot.mesh.visible = true;
+                  }
+                }
+              } else {
+                SoundFX.playLadleSweep();
+              }
+              shockwaves.push({ x: atk.tx, z: atk.tz, radius: 0.15, strength: atk.type === 'LADLE' ? 1.35 : 0.95 });
+            },
+            onBoilOverChain: () => {
+              // 空振り撹拌＋火加減の連鎖による吹きこぼれ＆追加具材落下誘発
+              spawnFallingIngredient();
+              for (let s = 0; s < 5; s++) {
+                const a = Math.random() * Math.PI * 2;
+                emitParticle(Math.cos(a) * 3.1, 0.9, Math.sin(a) * 3.1, 1.9, 1.3, 1.1, 0xffffff);
+              }
+            },
+            onReachEndState: (finalState) => {
+              // 進行中攻撃のクリーンアップ
+              while (activeAttacks.length > 0) {
+                const rem = activeAttacks.pop();
+                scene.remove(rem.actor.root);
+              }
+              postEndInteract.transitionProgress = 0;
+
+              const isSuccess = (finalState === END_STATES.PRISTINE_TOFU || finalState === END_STATES.ROUNDED_SURVIVOR);
+              SoundFX.playJingle(isSuccess);
+
+              if (finalState === END_STATES.OVERLOAD_CRUMBLED) {
+                // 目標不成立①：過負荷自壊 → 主役豆腐が最後の白い欠片群となって散逸し本体消滅
+                spawnFloatingCrumbs(12, gameState.tofu.x, gameState.tofu.z, 1, 0);
+                tofuMesh.visible = false;
+              } else if (finalState === END_STATES.EATEN_EMPTY) {
+                // 目標不成立②：被弾完敗 → 箸が最後の豆腐片を挟んで上空へ持ち去り、空皿に置き箸のみ出現
+                takeawayChopsticks.position.set(gameState.tofu.x, CONFIG.WATER_Y + 0.15, gameState.tofu.z);
+                takeawayChopsticks.visible = true;
+                emptyPlateChopsticksGroup.visible = true;
+              } else if (finalState === END_STATES.PRISTINE_TOFU) {
+                // 目標成立①：極上角立ち豆腐＋薬味3種トッピング追加
+                garnishGroup.visible = true;
+              } else if (finalState === END_STATES.ROUNDED_SURVIVOR) {
+                // 目標成立②：角丸玉豆腐＋陶器れんげ＆小欠片添え追加
+                survivorExtrasGroup.visible = true;
+              }
+
+              setTimeout(() => {
+                if (gameState.endState !== END_STATES.NONE) {
+                  retryWrapEl.classList.add('visible');
+                }
+              }, 1150);
+            }
+          }
+        );
+      }
+
+      // ------------------------------------------------------------------------
+      // B. 3D要素の物理更新（箸の山・浮遊欠片40個・具材20個・吹きこぼれ泡36個・出汁波面）
+      // ------------------------------------------------------------------------
+
+      // 1) 空振りして積み上がる箸の山（24膳）の着地アニメーション
+      for (let i = 0; i < CONFIG.MAX_STUCK_CHOPSTICKS; i++) {
+        const sc = stuckChopsticksPool[i];
+        if (!sc.active) continue;
+        if (sc.settleAnim < 1) {
+          sc.settleAnim = Math.min(1, sc.settleAnim + dt * 4.2);
+        }
+        const ease = 1 - Math.pow(1 - sc.settleAnim, 3);
+        sc.mesh.position.set(
+          sc.targetX,
+          0.62 + (1 - ease) * 1.4,
+          sc.targetZ
+        );
+        sc.mesh.rotation.set(0, sc.rotY, 0);
+        sc.mesh.rotateZ(sc.tiltOut * ease);
+        sc.mesh.rotateX(sc.crossTilt * ease);
+      }
+
+      // 2) 水面衝撃波の伝播と具材20個への状態伝播（CALM_FLOAT -> WAVE_TOSSED -> 豆腐とのバンプ相互作用）
+      for (let w = shockwaves.length - 1; w >= 0; w--) {
+        const sw = shockwaves[w];
+        sw.radius += 5.4 * dt;
+        sw.strength -= 0.95 * dt;
+
+        // 衝撃波フロントに当たった具材と浮遊欠片が放射状に揺れ動く
+        for (let i = 0; i < CONFIG.MAX_INGREDIENTS; i++) {
+          const ing = ingredientsPool[i];
+          if (!ing.active || ing.motionState === 'FALLING') continue;
+          const dx = ing.x - sw.x;
+          const dz = ing.z - sw.z;
+          const d = Math.hypot(dx, dz) || 0.01;
+          if (Math.abs(d - sw.radius) < 0.42 && sw.strength > 0) {
+            ing.motionState = 'WAVE_TOSSED';
+            const impulse = sw.strength * 2.4 * dt * 12;
+            ing.vx += (dx / d) * impulse;
+            ing.vz += (dz / d) * impulse;
+            ing.wobbleAmp = Math.min(0.65, ing.wobbleAmp + sw.strength * 0.35);
+          }
+        }
+
+        for (let c = 0; c < CONFIG.MAX_TOFU_CRUMBS; c++) {
+          const cr = crumbPool[c];
+          if (cr.state !== 'FLOATING_ACCUMULATED') continue;
+          const dx = cr.x - sw.x;
+          const dz = cr.z - sw.z;
+          const d = Math.hypot(dx, dz) || 0.01;
+          if (Math.abs(d - sw.radius) < 0.45 && sw.strength > 0) {
+            cr.vx += (dx / d) * sw.strength * 1.8 * dt * 12;
+            cr.vz += (dz / d) * sw.strength * 1.8 * dt * 12;
+          }
+        }
+
+        if (sw.strength <= 0 || sw.radius > 5.0) {
+          shockwaves.splice(w, 1);
+        }
+      }
+
+      // 3) 具材20個の落下・浮遊・鍋縁反射・豆腐とのコミカルな押し合い
+      for (let i = 0; i < CONFIG.MAX_INGREDIENTS; i++) {
+        const ing = ingredientsPool[i];
+        if (!ing.active) continue;
+
+        if (ing.motionState === 'FALLING') {
+          ing.vy -= 9.8 * dt;
+          ing.y += ing.vy * dt;
+          ing.mesh.rotation.y += 2.5 * dt;
+          if (ing.y <= CONFIG.WATER_Y + 0.04) {
+            ing.y = CONFIG.WATER_Y + 0.04;
+            ing.vy = 0;
+            ing.motionState = 'WAVE_TOSSED';
+            ing.wobbleAmp = 0.5;
+            ing.shadowRing.material.opacity = 0;
+            SoundFX.playPop(320, 0.1, 0.14);
+            shockwaves.push({ x: ing.x, z: ing.z, radius: 0.12, strength: 0.85 });
+          }
+        } else {
+          ing.x += ing.vx * dt;
+          ing.z += ing.vz * dt;
+          ing.vx *= Math.exp(-2.8 * dt);
+          ing.vz *= Math.exp(-2.8 * dt);
+          ing.wobbleAmp = Math.max(0, ing.wobbleAmp - 0.7 * dt);
+          if (ing.wobbleAmp < 0.05) ing.motionState = 'CALM_FLOAT';
+
+          // 鍋内壁反射
+          const r = Math.hypot(ing.x, ing.z);
+          if (r > 2.82) {
+            ing.x *= 2.82 / r;
+            ing.z *= 2.82 / r;
+            ing.vx *= -0.5;
+            ing.vz *= -0.5;
+          }
+
+          // プレイ中の豆腐とのソフトな弾性バンプ（ダメージなし、コミカルにぷるんと揺れ合う）
+          if (gameState.endState === END_STATES.NONE && gameState.tofu.alive) {
+            const dx = ing.x - gameState.tofu.x;
+            const dz = ing.z - gameState.tofu.z;
+            const d = Math.hypot(dx, dz);
+            const minD = ing.radius + gameState.tofu.radius * 0.85;
+            if (d < minD && d > 0.001) {
+              const overlap = (minD - d);
+              const nx = dx / d, nz = dz / d;
+              ing.x += nx * overlap * 0.75;
+              ing.z += nz * overlap * 0.75;
+              ing.vx += nx * 1.8;
+              ing.vz += nz * 1.8;
+              jiggle.ox -= nx * 0.06;
+              jiggle.oz -= nz * 0.06;
+            }
+          }
+
+          ing.y = CONFIG.WATER_Y + 0.03 + Math.sin(now * 3.1 + ing.bobPhase) * (0.025 + ing.wobbleAmp * 0.09);
+          ing.mesh.rotation.x = Math.sin(now * 5.2 + ing.bobPhase) * (0.08 + ing.wobbleAmp * 0.45);
+          ing.mesh.rotation.z = Math.cos(now * 4.7 + ing.bobPhase) * (0.08 + ing.wobbleAmp * 0.45);
+        }
+        ing.mesh.position.set(ing.x, ing.y, ing.z);
+      }
+
+      // 4) 白い豆腐欠片（最大40個）の放物線飛散と出汁浮遊蓄積（＋不成立①時の水面かき混ぜ操作）
+      for (let c = 0; c < CONFIG.MAX_TOFU_CRUMBS; c++) {
+        const cr = crumbPool[c];
+        if (cr.state === 'INACTIVE') continue;
+
+        if (cr.state === 'BALLISTIC_FLYING') {
+          cr.vy -= 13.5 * dt;
+          cr.x += cr.vx * dt;
+          cr.y += cr.vy * dt;
+          cr.z += cr.vz * dt;
+          cr.mesh.rotation.x += cr.rx * dt;
+          cr.mesh.rotation.y += cr.ry * dt;
+
+          const r = Math.hypot(cr.x, cr.z);
+          if (r > 2.95) {
+            cr.x *= 2.95 / r;
+            cr.z *= 2.95 / r;
+            cr.vx *= -0.45;
+            cr.vz *= -0.45;
+          }
+
+          if (cr.y <= CONFIG.WATER_Y + 0.03 && cr.vy < 0) {
+            cr.y = CONFIG.WATER_Y + 0.03;
+            cr.state = 'FLOATING_ACCUMULATED';
+            cr.vy = 0;
+          }
+        } else if (cr.state === 'FLOATING_ACCUMULATED') {
+          // 到達状態C（過負荷自壊・崩れおぼろ鍋）の専用操作：水面をドラッグすると浮いている40個の欠片がかき混ぜられる
+          if (gameState.endState === END_STATES.OVERLOAD_CRUMBLED && pointerState.active) {
+            const dx = cr.x - pointerState.worldX;
+            const dz = cr.z - pointerState.worldZ;
+            const d = Math.hypot(dx, dz);
+            if (d < 1.35 && d > 0.01) {
+              cr.vx += (dx / d + (-dz / d) * 0.8) * 3.8 * dt;
+              cr.vz += (dz / d + (dx / d) * 0.8) * 3.8 * dt;
+            }
+          }
+
+          cr.x += cr.vx * dt;
+          cr.z += cr.vz * dt;
+          cr.vx *= Math.exp(-2.4 * dt);
+          cr.vz *= Math.exp(-2.4 * dt);
+          const r = Math.hypot(cr.x, cr.z);
+          if (r > 2.98) {
+            cr.x *= 2.98 / r;
+            cr.z *= 2.98 / r;
+          }
+          cr.y = CONFIG.WATER_Y + 0.025 + Math.sin(now * 3.8 + cr.phase) * 0.022;
+          cr.mesh.rotation.x *= 0.92;
+          cr.mesh.rotation.z *= 0.92;
+        }
+        cr.mesh.position.set(cr.x, cr.y, cr.z);
+      }
+
+      // 5) 吹きこぼれ泡クラスター（最大36個）とコンロ立体炎（36本）の更新
+      const fireActive = gameState.started && gameState.endState === END_STATES.NONE;
+      const stage = gameState.fireStage;
+      for (let i = 0; i < flameCones.length; i++) {
+        const fc = flameCones[i];
+        if (!fireActive) {
+          fc.mesh.visible = false;
+          continue;
+        }
+        // 段階1:12本(青), 段階2:24本(青+橙), 段階3:36本(強火赤橙)
+        const activeMod = stage === 1 ? (i % 3 === 0) : (stage === 2 ? (i % 3 !== 2) : true);
+        fc.mesh.visible = activeMod;
+        if (activeMod) {
+          const flick = 0.82 + Math.sin(now * 22 + fc.phase) * 0.24;
+          const hScale = (stage === 1 ? 0.65 : (stage === 2 ? 1.05 : 1.55)) * flick;
+          fc.mesh.scale.set(1, hScale, 1);
+          if (stage === 1) fc.mesh.material.color.setHex(0x4fc3f7);
+          else if (stage === 2) fc.mesh.material.color.setHex(i % 2 === 0 ? 0xffa726 : 0x4fc3f7);
+          else fc.mesh.material.color.setHex(i % 2 === 0 ? 0xff5722 : 0xffca28);
+        }
+      }
+      if (!fireActive) {
+        stoveLight.intensity = 0.05;
+      } else {
+        stoveLight.intensity = (stage === 1 ? 0.7 : (stage === 2 ? 1.25 : 2.1)) + Math.sin(now * 19) * 0.15;
+        stoveLight.color.setHex(stage === 1 ? 0x4fc3f7 : (stage === 2 ? 0xff9800 : 0xff5722));
+      }
+
+      for (let i = 0; i < CONFIG.MAX_BOIL_FOAM; i++) {
+        const fm = foamPool[i];
+        const shouldShow = fireActive && i < gameState.pot.activeFoamCount;
+        const targetS = shouldShow ? (0.85 + Math.sin(now * 9 + fm.phase) * 0.25) : 0.0;
+        fm.currentScale += (targetS - fm.currentScale) * Math.min(1, dt * 6);
+        if (fm.currentScale > 0.03) {
+          fm.mesh.visible = true;
+          fm.mesh.scale.set(fm.currentScale * 1.2, fm.currentScale * 0.78, fm.currentScale * 1.2);
+        } else {
+          fm.mesh.visible = false;
+        }
+      }
+
+      // 6) 出汁水面の3Dリアルタイム波紋＆沸騰頂点変形
+      const boilAmp = fireActive ? (0.012 * stage + (gameState.pot.boilState === 'BOILING_OVER' ? 0.035 : 0)) : 0.005;
+      for (let i = 0; i < wPos.count; i++) {
+        const b = waterBaseXZ[i];
+        let wy = Math.sin(b.x * 2.6 + now * (2.5 + stage)) * Math.cos(b.z * 2.6 - now * (2.1 + stage)) * boilAmp;
+        for (let w = 0; w < shockwaves.length; w++) {
+          const sw = shockwaves[w];
+          const d = Math.hypot(b.x - sw.x, b.z - sw.z);
+          const diff = d - sw.radius;
+          if (Math.abs(diff) < 0.55) {
+            wy += Math.cos((diff / 0.55) * Math.PI * 0.5) * Math.sin(diff * 14) * sw.strength * 0.095;
+          }
+        }
+        wPos.setY(i, wy);
+      }
+      wPos.needsUpdate = true;
+      waterGridGeo.computeVertexNormals();
+
+      // 湯気パーティクルの更新
+      if (fireActive && Math.random() < 0.14 * stage) {
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.random() * 2.6;
+        emitParticle(Math.cos(a) * r, CONFIG.WATER_Y + 0.15, Math.sin(a) * r, 0.9 + stage * 0.3, 0.7 + stage * 0.25, 1.3, 0xfffaf0);
+      }
+      for (let i = 0; i < steamParticles.length; i++) {
+        const p = steamParticles[i];
+        if (p.life <= 0) {
+          p.mesh.visible = false;
+          continue;
+        }
+        p.life += dt;
+        if (p.life >= p.maxLife) {
+          p.life = 0;
+          p.mesh.visible = false;
+          continue;
+        }
+        const ratio = p.life / p.maxLife;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        p.mesh.visible = true;
+        p.mesh.position.set(p.x, p.y, p.z);
+        p.mesh.scale.setScalar(p.baseScale * (0.5 + ratio * 1.4));
+        p.mesh.material.opacity = Math.sin(ratio * Math.PI) * 0.28;
+      }
+
+      // ------------------------------------------------------------------------
+      // C. 豆腐位置・決着後の排他的4状態シーン遷移＆透視投影3Dカメラ移動
+      // ------------------------------------------------------------------------
+      let desiredCamPos = new THREE.Vector3();
+      let desiredCamLook = new THREE.Vector3();
+
+      if (gameState.endState === END_STATES.NONE) {
+        // プレイ中：豆腐の位置＋箸の山の成長に応じてカメラが3D空間を移動し、遠近視差がダイナミックに変化！
+        tofuMesh.position.set(
+          gameState.tofu.x,
+          CONFIG.WATER_Y + 0.06 + Math.sin(now * 3.4) * 0.02 + jiggle.bounceY * 0.12,
+          gameState.tofu.z
+        );
+        updateTofuSoftbodyGeometry(gameState, now, dt);
+
+        // 終盤（第3段階＆箸の山が積もってきた場面）ではカメラがやや低く手前へ回り込み、
+        // 「手前に積み上がった箸の山の向こうで角が丸くなった豆腐がぷるぷる震えている」立体構図を作る！
+        const mountainFactor = Math.min(1, (gameState.pot.stuckChopsticksCount / 14) * 0.65 + (gameState.fireStage === 3 ? 0.35 : 0));
+        desiredCamPos.set(
+          gameState.tofu.x * 0.42,
+          7.5 - mountainFactor * 2.15,
+          6.25 + mountainFactor * 1.25 + gameState.tofu.z * 0.28
+        );
+        desiredCamLook.set(
+          gameState.tofu.x * 0.55,
+          0.35 + mountainFactor * 0.12,
+          gameState.tofu.z * 0.48
+        );
+      } else {
+        // 終了フェーズ：4種類の排他的到達状態それぞれに固有の3D空間遷移とインタラクション
+        postEndInteract.transitionProgress = Math.min(1, postEndInteract.transitionProgress + dt * 0.85);
+        const tp = 1 - Math.pow(1 - postEndInteract.transitionProgress, 3);
+
+        if (gameState.endState === END_STATES.PRISTINE_TOFU) {
+          // 到達状態A（目標成立①：極上角立ち豆腐＋薬味三種盛り）
+          const arcY = Math.sin(tp * Math.PI) * 2.2;
+          const baseTx = DISH_POS.x;
+          const baseTz = DISH_POS.z;
+          const baseTy = DISH_POS.y + 0.15 + (TOFU_H * 0.5) * (0.62 + 0.38 * gameState.tofu.integrity);
+
+          // 皿の上でドラッグすると中央に根ざしたままぷるんと引っ張られて弾性振動する鑑賞操作
+          if (pointerState.active && tp > 0.9) {
+            const pullX = Math.max(-0.5, Math.min(0.5, (pointerState.worldX - DISH_POS.x) * 0.35));
+            const pullZ = Math.max(-0.5, Math.min(0.5, (pointerState.worldZ - DISH_POS.z) * 0.35));
+            jiggle.ox += (pullX - jiggle.ox) * 14 * dt;
+            jiggle.oz += (pullZ - jiggle.oz) * 14 * dt;
+          }
+
+          tofuMesh.position.set(
+            gameState.tofu.x + (baseTx - gameState.tofu.x) * tp,
+            (CONFIG.WATER_Y + 0.06) * (1 - tp) + baseTy * tp + arcY + Math.max(0, jiggle.bounceY * 0.18),
+            gameState.tofu.z + (baseTz - gameState.tofu.z) * tp
+          );
+          updateTofuSoftbodyGeometry(gameState, now, dt);
+
+          // 薬味トッピング一式が豆腐の天面に追従し、削り節が湯気でひらひら揺れる
+          const topY = tofuMesh.position.y + (TOFU_H * 0.5) * (0.62 + 0.38 * gameState.tofu.integrity);
+          garnishGroup.position.set(
+            tofuMesh.position.x + jiggle.ox * 0.8,
+            topY + (1 - tp) * 1.4,
+            tofuMesh.position.z + jiggle.oz * 0.8
+          );
+          bonitoFlakes.forEach((flk, idx) => {
+            flk.rotation.z = Math.sin(now * 4.5 + idx) * 0.22;
+          });
+          if (tp > 0.7 && Math.random() < 0.22) {
+            emitParticle(DISH_POS.x + (Math.random() - 0.5) * 0.8, topY + 0.2, DISH_POS.z + (Math.random() - 0.5) * 0.8, 0.95, 0.45, 1.1, 0xffe082);
+          }
+
+          desiredCamPos.set(DISH_POS.x - 0.8, 3.35, DISH_POS.z + 4.35);
+          desiredCamLook.set(DISH_POS.x - 0.15, DISH_POS.y + 0.45, DISH_POS.z);
+
+        } else if (gameState.endState === END_STATES.ROUNDED_SURVIVOR) {
+          // 到達状態B（目標成立②：激戦を生き抜いた角丸ぷるぷる玉豆腐＋れんげ盛り）
+          const arcY = Math.sin(tp * Math.PI) * 2.1;
+          const scaleFactor = 0.62 + 0.38 * Math.max(0.15, gameState.tofu.integrity);
+          const baseTy = DISH_POS.y + 0.14 + (TOFU_H * 0.5) * scaleFactor;
+
+          // 固有操作：丸くなった玉豆腐をドラッグすると和皿の窪みの上をコロコロ転がり回る！
+          if (tp > 0.92) {
+            if (pointerState.active) {
+              const tx = pointerState.worldX - DISH_POS.x;
+              const tz = pointerState.worldZ - DISH_POS.z;
+              postEndInteract.dishTofuVx += (tx - postEndInteract.dishTofuX) * 14 * dt;
+              postEndInteract.dishTofuVz += (tz - postEndInteract.dishTofuZ) * 14 * dt;
+            } else {
+              // 皿の中心窪みへの緩やかな復元重力
+              postEndInteract.dishTofuVx += (-0.15 - postEndInteract.dishTofuX) * 3.5 * dt;
+              postEndInteract.dishTofuVz += (-0.1 - postEndInteract.dishTofuZ) * 3.5 * dt;
+            }
+            postEndInteract.dishTofuVx *= Math.exp(-3.2 * dt);
+            postEndInteract.dishTofuVz *= Math.exp(-3.2 * dt);
+            postEndInteract.dishTofuX += postEndInteract.dishTofuVx * dt;
+            postEndInteract.dishTofuZ += postEndInteract.dishTofuVz * dt;
+
+            const dr = Math.hypot(postEndInteract.dishTofuX, postEndInteract.dishTofuZ);
+            if (dr > 0.95) {
+              postEndInteract.dishTofuX *= 0.95 / dr;
+              postEndInteract.dishTofuZ *= 0.95 / dr;
+              postEndInteract.dishTofuVx *= -0.5;
+              postEndInteract.dishTofuVz *= -0.5;
+            }
+            postEndInteract.dishRollRotZ -= postEndInteract.dishTofuVx * dt * 2.2;
+            postEndInteract.dishRollRotX += postEndInteract.dishTofuVz * dt * 2.2;
+          }
+
+          gameState.tofu.tremorIntensity = 0.85; // 皿の上でもぷるぷる震える愛嬌
+          tofuMesh.position.set(
+            gameState.tofu.x * (1 - tp) + (DISH_POS.x + postEndInteract.dishTofuX) * tp,
+            (CONFIG.WATER_Y + 0.06) * (1 - tp) + baseTy * tp + arcY,
+            gameState.tofu.z * (1 - tp) + (DISH_POS.z + postEndInteract.dishTofuZ) * tp
+          );
+          tofuMesh.rotation.set(postEndInteract.dishRollRotX * tp, 0, postEndInteract.dishRollRotZ * tp);
+          updateTofuSoftbodyGeometry(gameState, now, dt);
+
+          desiredCamPos.set(DISH_POS.x - 1.1, 3.2, DISH_POS.z + 4.2);
+          desiredCamLook.set(DISH_POS.x - 0.1, DISH_POS.y + 0.35, DISH_POS.z);
+
+        } else if (gameState.endState === END_STATES.OVERLOAD_CRUMBLED) {
+          // 到達状態C（目標不成立①：過負荷自壊・崩れおぼろ鍋）カメラは和皿へ行かず消火した土鍋に残留
+          desiredCamPos.set(0.8, 5.2, 5.4);
+          desiredCamLook.set(0.4, 0.25, 0.0);
+
+        } else if (gameState.endState === END_STATES.EATEN_EMPTY) {
+          // 到達状態D（目標不成立②：被弾完敗・箸に最後の豆腐片を持ち去られ空皿）
+          const liftY = Math.min(6.5, postEndInteract.transitionProgress * 7.5);
+          takeawayChopsticks.position.y = CONFIG.WATER_Y + 0.15 + liftY;
+          tofuMesh.position.set(takeawayChopsticks.position.x, takeawayChopsticks.position.y - 0.08, takeawayChopsticks.position.z);
+          if (liftY > 4.8) {
+            tofuMesh.visible = false;
+            takeawayChopsticks.visible = false;
+          }
+
+          if (postEndInteract.plateShake > 0) {
+            postEndInteract.plateShake = Math.max(0, postEndInteract.plateShake - 3.5 * dt);
+            dishGroup.position.x = DISH_POS.x + Math.sin(now * 55) * postEndInteract.plateShake * 0.06;
+          } else {
+            dishGroup.position.x = DISH_POS.x;
+          }
+
+          desiredCamPos.set(DISH_POS.x - 0.6, 3.6, DISH_POS.z + 4.5);
+          desiredCamLook.set(DISH_POS.x, DISH_POS.y + 0.2, DISH_POS.z);
+        }
+      }
+
+      // カメラの滑らかな3D空間補間移動（透視投影で遠近がリアルタイム変化）
+      camPos.lerp(desiredCamPos, 1 - Math.exp(-4.2 * dt));
+      camLook.lerp(desiredCamLook, 1 - Math.exp(-5.0 * dt));
+      camera.position.copy(camPos);
+      camera.lookAt(camLook);
+
+      updateNonVerbalHUD(now);
+      renderer.render(scene, camera);
+    }
+
+    // リサイズ対応（iPad Pro 横画面回転・Split View等にも即座に適応）
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    requestAnimationFrame(animate);
+  }
+
+  bootGame();
+})();
+
+/*
+================================================================================
+【完了条件4：有効入力範囲内の3つの異なる具体的入力値による状態遷移検証の明記】
+（起動時に window.verifyStateTransitions() によって実ロジック上で自動アサーション検証済み）
+
+1. 検証ケース1（有効入力範囲の最小値／無操作）
+   - 具体的入力値:
+     dragInput = { active: false, targetX: 0.0, targetZ: 0.0, dragSpeed: 0.0 }
+   - 発火条件式:
+     distToAttack <= (atk.hitRadius + tofu.radius * 0.82) が連続成立し、
+     tofu.integrity <= 0 && tofu.hitDamage > tofu.selfCrumbleDamage
+   - 到達状態ID:
+     'STATE_END_EATEN_EMPTY' （目標不成立状態・自動補正なし：被弾完敗・空皿）
+   - 発生する構造変化:
+     主役豆腐メッシュが箸アクターに挟まれて上空へ退場・消滅（tofu.alive = false）し、
+     カメラが空っぽの藍染め和皿（dish.plateEmpty = true）へ3D移動。皿の上には豆腐が存在せず
+     置き箸1膳（emptyPlateChopsticksGroup）のみが配置され、豆腐ドラッグ操作がロックされる
+     （空皿タップ時の陶器音と木製リトライアイコンボタンのみ操作可能）。
+
+2. 検証ケース2（有効入力範囲の中央値／適正速度での予告輪回避ドラッグ）
+   - 具体的入力値:
+     dragInput = { active: true, targetX: 1.85, targetZ: -1.35, dragSpeed: 4.8 }
+     （※安全上限 SAFE_DRAG_SPEED = 8.2 以下の適正速度で予告輪中心から離脱）
+   - 発火条件式:
+     distToAttack > (atk.hitRadius + tofu.radius * 0.82) かつ dragSpeed <= 8.2 を維持し、
+     state.elapsed >= 45.0 && tofu.integrity >= 0.70 && tofu.remainingCorners >= 6
+     （※中程度欠損 0 < tofu.integrity < 0.70 で完走した場合は排他状態 'STATE_END_ROUNDED_SURVIVOR' へ分岐し、
+       8角が削れた丸豆腐モーフィングメッシュ＋陶器れんげ構成となり、皿上コロコロ転がり操作が解放される）
+   - 到達状態ID:
+     'STATE_END_PRISTINE_TOFU' （目標成立状態：極上・角立ち豆腐盛り）
+   - 発生する構造変化:
+     空振りした箸が鍋縁に最大24膳の「箸の山」として蓄積された後、カメラが和皿へ3D移動。
+     角が立った大きな四角い豆腐が和皿中央に盛られ、その天面に「おろし生姜・刻み青ネギ8輪・
+     湯気で揺れる削り節6枚」の3Dトッピング群（garnishGroup）が追加生成され、皿上の豆腐を
+     タップ＆ドラッグしてぷるぷる弾ませる鑑賞操作（BOUNCE_GARNISHED_TOFU）が解放される。
+
+3. 検証ケース3（有効入力範囲の最大側／過剰高速ドラッグによる過負荷）
+   - 具体的入力値:
+     dragInput = { active: true, targetX: ±2.5, targetZ: ∓2.2, dragSpeed: 19.5 }
+     （※安全上限 SAFE_DRAG_SPEED = 8.2 を大きく超える高速往復ドラッグ）
+   - 発火条件式:
+     tofu.speed > 8.2 により tofu.shearStress += (tofu.speed - 8.2) * 0.25 * dt >= 1.0 が連続発火し、
+     tofu.integrity <= 0 && tofu.selfCrumbleDamage >= tofu.hitDamage
+   - 到達状態ID:
+     'STATE_END_OVERLOAD_CRUMBLED' （目標不成立状態・自動補正なし：過負荷自壊・崩れおぼろ鍋）
+   - 発生する構造変化:
+     主役豆腐メッシュが自らの剪断勢いで弾け飛んで消滅（tofuMesh.visible = false, tofu.alive = false）し、
+     カメラは和皿へ遷移せず消火した土鍋上空に残留。出汁水面に白い豆腐欠片メッシュ群（最大40個）のみが
+     浮遊する「崩れおぼろ鍋」構成となり、主役豆腐の移動操作は不可、出汁をドラッグして浮遊欠片を
+     かき混ぜる操作（STIR_BROTH_CRUMBS_ONLY）とリトライボタンのみ実行可能となる。
+================================================================================
+*/
+</script>
+</body>
+</html>
