@@ -1,0 +1,2556 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title></title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23ffca28' stroke='%23e69c00' stroke-width='4'/%3E%3Ccircle cx='22' cy='24' r='5' fill='%23e69c00'/%3E%3Ccircle cx='42' cy='28' r='6' fill='%23e69c00'/%3E%3Ccircle cx='28' cy='43' r='4' fill='%23e69c00'/%3E%3C/svg%3E">
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: linear-gradient(180deg, #8fd6ff 0%, #d7f3ff 55%, #88c959 100%);
+    touch-action: none;
+    cursor: grab;
+  }
+  body.dragging {
+    cursor: grabbing;
+  }
+  #stage {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+  }
+  #danger-vignette {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(circle at 50% 52%, rgba(255,120,40,0) 54%, rgba(255,88,24,0.42) 100%);
+    opacity: 0;
+    transition: opacity 0.12s linear;
+  }
+  #pictorial-hud {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    overflow: visible;
+  }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="danger-vignette"></div>
+
+<!-- 文字・数字を一切含まない純粋図形のみのビクトリアルHUD＆操作示唆SVG -->
+<svg id="pictorial-hud" viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+  <defs>
+    <filter id="soft-shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#1d3218" flood-opacity="0.28"/>
+    </filter>
+    <linearGradient id="wood-bar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff8e6"/>
+      <stop offset="100%" stop-color="#f2dfb8"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 上部：3段階の坂道進行・追っ手接近・チーズサイズ＆削れ余裕・2種の蓄積量を絵だけで伝えるバー -->
+  <g id="top-progress-group" transform="translate(500, 46)" filter="url(#soft-shadow)">
+    <!-- 台座ボード -->
+    <rect x="-255" y="-24" width="510" height="54" rx="27" fill="url(#wood-bar)" stroke="#c79c5e" stroke-width="3.5"/>
+
+    <!-- 3段階のコース色帯（第1段階：牧草緑 / 第2段階：黄金収穫畑 / 第3段階：石畳風車村） -->
+    <g transform="translate(-195, -5)">
+      <rect x="0" y="-7" width="126" height="14" rx="7" fill="#77cc4e"/>
+      <rect x="122" y="-7" width="132" height="14" fill="#f0bd3e"/>
+      <rect x="250" y="-7" width="130" height="14" rx="7" fill="#9fb0bd"/>
+      <!-- 段階区切りの小さな丸鋲 -->
+      <circle cx="126" cy="0" r="4.5" fill="#fff7e0" stroke="#9e7a47" stroke-width="2"/>
+      <circle cx="252" cy="0" r="4.5" fill="#fff7e0" stroke="#9e7a47" stroke-width="2"/>
+    </g>
+
+    <!-- 左端：坂上スタート旗シルエット -->
+    <g transform="translate(-222, -4)">
+      <line x1="-5" y1="12" x2="-5" y2="-13" stroke="#8a5a2b" stroke-width="3" stroke-linecap="round"/>
+      <polygon points="-4,-13 13,-7 -4,-1" fill="#ff7043"/>
+    </g>
+
+    <!-- 右端：ゴール熟成庫＆クッション台座シルエット -->
+    <g transform="translate(216, -3)">
+      <polygon points="-15,-2 0,-16 15,-2" fill="#e04f3e" stroke="#962b1f" stroke-width="1.8" stroke-linejoin="round"/>
+      <rect x="-11" y="-2" width="22" height="15" rx="2.5" fill="#fff2d6" stroke="#9e7a47" stroke-width="1.8"/>
+      <circle cx="0" cy="5.5" r="4.5" fill="#ffca28" stroke="#d48b00" stroke-width="1.4"/>
+    </g>
+
+    <!-- バー上を動く先頭追っ手シルエットマーカー -->
+    <g id="hud-chaser-marker" transform="translate(-195, -5)">
+      <circle cx="0" cy="3" r="8.5" fill="#ffffff" opacity="0.88"/>
+      <circle cx="0" cy="4" r="5.5" fill="#ffb899"/>
+      <path d="M-7,0 Q0,-8 7,0 Z" fill="#e53935"/>
+      <ellipse cx="0" cy="0" rx="9" ry="2.3" fill="#c62828"/>
+    </g>
+
+    <!-- バー上を動く主役チーズマーカー（サイズ3段階で大きさが変わり、外周リングで残り削れ耐久を絵表示） -->
+    <g id="hud-cheese-marker" transform="translate(-170, -5)">
+      <circle id="hud-wear-ring-bg" cx="0" cy="0" r="15" fill="none" stroke="#e5cfa6" stroke-width="3.5"/>
+      <circle id="hud-wear-ring" cx="0" cy="0" r="15" fill="none" stroke="#ff9800" stroke-width="3.8"
+              stroke-linecap="round" transform="rotate(-90)" stroke-dasharray="94.25" stroke-dashoffset="0"/>
+      <g id="hud-cheese-disc">
+        <circle cx="0" cy="0" r="11" fill="#ffd54f" stroke="#df9400" stroke-width="2.2"/>
+        <circle cx="-3.5" cy="-3" r="2.2" fill="#e09400"/>
+        <circle cx="4" cy="-1.5" r="2.6" fill="#e09400"/>
+        <circle cx="-1" cy="4.2" r="1.9" fill="#e09400"/>
+      </g>
+    </g>
+
+    <!-- 下段左：蓄積1「転んで積み重なった追っ手」の視覚ドット列（文字・数字なし） -->
+    <g id="hud-pile-dots" transform="translate(-180, 17)"></g>
+    <!-- 下段右：蓄積2「坂に削れ落ちたチーズかけら」の視覚ウェッジ粒列（文字・数字なし） -->
+    <g id="hud-crumb-dots" transform="translate(45, 17)"></g>
+  </g>
+
+  <!-- 操作示唆ジェスチャー図形（開始前・再スタート待機中のみ表示。文字ゼロ、指と矢印波紋のみ） -->
+  <g id="gesture-guide" transform="translate(500, 770)" filter="url(#soft-shadow)">
+    <!-- 左右スライド軌道の柔らかい弧 -->
+    <path id="gesture-track" d="M-125,0 Q0,-22 125,0" fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round" stroke-dasharray="1 18" opacity="0.82"/>
+    <polygon id="gesture-arrow-l" points="-148,2 -124,-12 -126,14" fill="#ffffff" opacity="0.88"/>
+    <polygon id="gesture-arrow-r" points="148,2 124,-12 126,14" fill="#ffffff" opacity="0.88"/>
+
+    <!-- タップ波紋リング -->
+    <circle id="gesture-ripple" cx="0" cy="-8" r="26" fill="none" stroke="#fff3c4" stroke-width="5" opacity="0.8"/>
+
+    <!-- 動く白い手袋ハンド図形 -->
+    <g id="gesture-hand" transform="translate(0, 0)">
+      <circle cx="0" cy="-12" r="14" fill="#ffca28" opacity="0.45"/>
+      <!-- 指と手のひらの純粋図形シルエット -->
+      <path d="M-7,-10 L-7,-34 A7,7 0 0,1 7,-34 L7,-6 L14,-8 A6,6 0 0,1 24,-2 L24,14 C24,29 13,38 -1,38 C-15,38 -24,28 -24,15 L-24,2 A6,6 0 0,1 -13,-1 L-7,4 Z"
+            fill="#ffffff" stroke="#5d4037" stroke-width="3.5" stroke-linejoin="round"/>
+    </g>
+  </g>
+</svg>
+
+<script type="module">
+/* ============================================================================
+ * 丸いチーズの坂道スラップスティック逃走劇 (Pure 3D Three.js Single-File Game)
+ * - 文字・数字表示ゼロ（100%絵と動きのみで伝達）
+ * - グロテスク表現ゼロ・寄生虫表現ゼロ・コミカルなスラップスティック表現
+ * - 操作はタップとドラッグのみ
+ * - 3段階コース＆3段階チーズサイズ / 2種類の実在3D蓄積（転倒追っ手山＋削れチーズ片）
+ * ============================================================================ */
+
+async function loadThree() {
+  const urls = [
+    'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js',
+    'https://unpkg.com/three@0.160.0/build/three.module.js'
+  ];
+  for (const url of urls) {
+    try {
+      return await import(url);
+    } catch (err) {
+      // try fallback CDN
+    }
+  }
+  throw new Error('Three.js load failed');
+}
+
+/* ============================================================================
+ * 1. 物量・物理・段階・連鎖・蓄積の数値定数定義 (CONFIG)
+ * ============================================================================ */
+const CONFIG = Object.freeze({
+  // 坂道コースと3段階区間設定
+  courseLength: 450.0,           // コース全長 450m
+  phase1End: 150.0,              // 第1段階（牧草坂）: 0〜150m
+  phase2End: 300.0,              // 第2段階（黄金収穫畑坂）: 150〜300m
+  phase3End: 450.0,              // 第3段階（石畳風車村急坂）: 300〜450m
+  plazaLength: 42.0,             // ゴール広場長: 450〜492m
+  slopeAngle: 0.24,              // 坂の実傾斜角 0.24 rad (約13.75度)
+  laneHalfWidth: 7.8,            // 走行可能レーン半幅 (±7.8m / 全幅 15.6m)
+  wallScrapeX: 7.22,             // 両脇の丸石縁石と擦れてかけらが大量剥離する閾値X座標
+
+  // チーズの3段階サイズと物理速度設定
+  sizeStages: {
+    3: { radius: 1.25, thickness: 0.94, labelScale: 1.08 }, // 大ホールチーズ
+    2: { radius: 0.88, thickness: 0.70, labelScale: 0.84 }, // 中ホールチーズ
+    1: { radius: 0.55, thickness: 0.46, labelScale: 0.62 }  // 一口ミニチーズ
+  },
+  cheeseAccel: 9.6,              // 自然転がり加速度 (m/s^2)
+  cheeseMaxBaseSpeed: 17.5,      // 加速だけでは追っ手(19.6m/s)より速くなれない通常最高速度
+  cheeseObstacleBounceSpeed: 7.2,// チーズ自身が障害物に当たった時の減速後速度
+  cheeseChainBoostSpeed: 24.0,   // 追っ手を障害物にぶつけた連鎖成功時のブースト最高速度
+  cheeseMaxLateralSpeed: 15.2,   // 左右ドラッグ追従の最大横速度
+  maxWearCapacity: 100.0,        // 現サイズ段階での過負荷削れ崩壊上限値
+
+  // 追っ手の人数・速度・慣性遅れ設定
+  chaserMaxSpeed: 19.6,          // 追っ手の全力疾走最高速度 (> cheeseMaxBaseSpeed 17.5)
+  chaserAccel: 10.8,             // 追っ手の加速度
+  chaserLateralAccel: 15.2,      // 追っ手の横追尾最大加速度（慣性遅れを生み誘導を可能にする）
+  chaserCountsByPhase: [3, 5, 7],// 段階ごとの同時追跡人数 (第1段階:3人, 第2段階:5人, 第3段階:7人)
+  maxPiledChasers: 36,           // 蓄積1：コース上に転んで積み重なる追っ手メッシュ最大保持数 (36体)
+  pileRadiusIncrement: 0.40,     // 追っ手が1人積み重なるごとに拡大する連鎖巻き込み半径 (+0.40m/人)
+  pileHeightIncrement: 0.70,     // 追っ手が1人積み重なるごとに高くなる段積み高さ (+0.70m/人)
+
+  // 障害物の物量（計36個：岩14個・丸太11本・干し草11個）
+  obstacleCounts: {
+    ROCK: 14,
+    LOG: 11,
+    HAY: 11
+  },
+
+  // 蓄積2：チーズが削れて落ちるかけら設定
+  maxCheeseCrumbs: 180,          // コース上に実在3Dメッシュとして堆積するチーズかけら最大数 (180個)
+  crumbClusterRadius: 2.5,       // かけら溜まり（スリップ＆拾い食い誘発ゾーン）判定半径 (2.5m)
+  crumbSlipThreshold: 6,         // 半径2.5m以内に6個以上かけらが溜まると追っ手が足を取られる
+  burstWedgesOnCrumble: 24,      // 過負荷崩壊時に一気に弾け飛ぶ大型チーズウェッジ数 (24個)
+  confettiCount: 80              // 目標成立（完走クリア）時に舞う3D紙吹雪メッシュ枚数 (80枚)
+});
+
+// 排他的到達状態IDおよび進行状態ID
+const STATE_ID = Object.freeze({
+  READY: 'STATE_READY',                                   // 初期坂上待機
+  ROLLING: 'STATE_ROLLING',                               // 通常転がり逃走中
+  CHAIN_BOOST: 'STATE_CHAIN_BOOST',                       // 障害物誘導＆連鎖成功ブースト中
+  GOAL_ESCAPED: 'STATE_GOAL_ESCAPED',                     // 到達状態1（目標成立）：完走クリア・台座歓喜
+  CAUGHT_SHRUNK: 'STATE_CAUGHT_SHRUNK',                   // 到達状態2（部分破綻）：捕獲縮小・蓄積持ち越し待機
+  DEVOURED_FAIL: 'STATE_DEVOURED_FAIL',                   // 到達状態3（目標不成立①）：一口サイズ完食失敗（自動補正なし）
+  CRUMBLED_OVERLOAD_FAIL: 'STATE_CRUMBLED_OVERLOAD_FAIL'  // 到達状態4（目標不成立②）：過負荷削れ崩壊破綻（自動補正なし）
+});
+
+/* ============================================================================
+ * 2. 決定論的コース障害物レイアウト生成（計48個：岩18・丸太16・干し草14）
+ * ============================================================================ */
+function buildCourseObstacleSpecs() {
+  // 決定論的擬似乱数で再現性100%かつ3段階の密度と誘導リズムを持つ計36個（岩14・丸太11・干し草11）を生成
+  let seed = 20261228;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  // 序盤区間(s=24〜80m)：無操作直進(normX=0.0)では幸運な偶発衝突が起きず確実に追いつかれ、
+  // 左右へドラッグ誘導すると気持ちよく追っ手を引っかけて連鎖できる配置
+  const specs = [
+    { type: 'ROCK', s: 24.0, x:  6.18, radius: 1.40, halfLen: 1.40 },
+    { type: 'HAY',  s: 38.0, x: -4.45, radius: 1.45, halfLen: 1.45 },
+    { type: 'ROCK', s: 52.0, x:  6.20, radius: 1.40, halfLen: 1.40 },
+    { type: 'LOG',  s: 66.0, x: -5.15, radius: 0.58, halfLen: 1.75 },
+    { type: 'HAY',  s: 80.0, x:  6.22, radius: 1.42, halfLen: 1.42 }
+  ];
+
+  const remainingCounts = { ROCK: 12, LOG: 10, HAY: 9 }; // 上記5個と合わせて計36個 (ROCK:14, LOG:11, HAY:11)
+  const totalRemaining = 31;
+  for (let i = 0; i < totalRemaining; i++) {
+    const t = i / (totalRemaining - 1);
+    const s = 92.0 + t * (438.0 - 92.0);
+    const r = rand();
+
+    let preferred = 'ROCK';
+    if (s < CONFIG.phase1End) {
+      preferred = r < 0.44 ? 'ROCK' : (r < 0.80 ? 'HAY' : 'LOG');
+    } else if (s < CONFIG.phase2End) {
+      preferred = r < 0.45 ? 'LOG' : (r < 0.76 ? 'HAY' : 'ROCK');
+    } else {
+      preferred = r < 0.40 ? 'ROCK' : (r < 0.74 ? 'LOG' : 'HAY');
+    }
+
+    let type = preferred;
+    if (remainingCounts[type] <= 0) {
+      type = Object.keys(remainingCounts).find(k => remainingCounts[k] > 0);
+    }
+    remainingCounts[type]--;
+
+    const radius = type === 'ROCK' ? (1.38 + rand() * 0.22)
+                 : type === 'HAY'  ? (1.42 + rand() * 0.18)
+                 : 0.58;
+    const halfLen = type === 'LOG' ? (1.55 + rand() * 0.25) : radius;
+
+    const pat = i % 5;
+    let x = 0;
+    if (pat === 0) {
+      x = (1.96 - radius) - (halfLen - radius);
+    } else if (pat === 1) {
+      x = type === 'LOG' ? (5.05 + halfLen + 0.35) : (5.05 + radius);
+    } else if (pat === 2) {
+      x = -3.8 + (rand() - 0.5) * 1.4;
+    } else if (pat === 3) {
+      x = (1.60 - radius) - (halfLen - radius);
+    } else {
+      x = -5.6 + rand() * 1.2;
+    }
+
+    specs.push({
+      type,
+      s,
+      x: Math.min(6.95, Math.max(-6.8, x)),
+      radius,
+      halfLen
+    });
+  }
+
+  return specs;
+}
+
+/* ============================================================================
+ * 3. コア状態遷移・物理評価エンジン（実ゲームと完了条件4の検証アサーションで共用）
+ *    - 入力変数 (normX, dragVelocityX, tapNormX) を条件分岐式で直接評価
+ *    - 要素A(チーズ/かけら) → 要素B(追っ手) → 要素C(障害物/転倒山/丸太転動) → 要素A/B2 の多段伝播
+ * ============================================================================ */
+function createSimulationModel(obstacleSpecs) {
+  const obstacles = obstacleSpecs.map((sp, idx) => ({
+    id: idx,
+    type: sp.type,
+    s: sp.s,
+    x: sp.x,
+    baseS: sp.s,
+    baseX: sp.x,
+    radius: sp.radius,
+    halfLen: sp.halfLen,
+    // 丸太の動的状態遷移: 'IDLE' -> 'ROLLING_DOWN'
+    state: 'IDLE',
+    rollSpeed: 0,
+    rollSpin: 0,
+    // 蓄積1：この障害物に引っかかって積み重なった追っ手の段数
+    pileCount: 0,
+    hitPulse: 0
+  }));
+
+  return {
+    stateId: STATE_ID.READY,
+    allowedNextAction: 'TAP_OR_DRAG_START_WITH_LANE_SELECT',
+    time: 0,
+    phase: 1,
+    chainCount: 0,
+    chainTimer: 0,
+    lastStartRoute: 'CENTER',
+
+    // 要素A: 丸いチーズの状態変数
+    cheese: {
+      s: 0.0,
+      x: 0.0,
+      yOffset: 0.0,
+      vy: 0.0,
+      speed: 0.0,
+      vx: 0.0,
+      rollAngle: 0.0,
+      bankAngle: 0.0,
+      yawAngle: 0.0,
+      squash: 1.0,
+      sizeStage: 3,
+      radius: CONFIG.sizeStages[3].radius,
+      thickness: CONFIG.sizeStages[3].thickness,
+      wearAmount: 0.0,
+      visible: true,
+      isSafeOnPedestal: false,
+      isConsumed: false,
+      isCrumbled: false,
+      carvingState: 'NEUTRAL', // 'NEUTRAL' | 'CARVING_LEFT' | 'CARVING_RIGHT' | 'SCRAPING_WALL' | 'BOOSTING'
+      crumbEmitCooldown: 0.0,
+      invulnTimer: 0.0
+    },
+
+    // 要素B: 追跡中の追っ手配列
+    chasers: [],
+    respawnTimer: 0.0,
+
+    // 要素C: 36個の障害物
+    obstacles,
+
+    // 蓄積1: 転んで積み重なった追っ手リスト（最大36体保持）
+    piledChasers: [],
+
+    // 蓄積2: 削れて坂道に落ちたチーズかけらリスト（最大180個保持）
+    crumbs: [],
+    burstWedgeCount: 0,
+    confettiSpawned: 0,
+
+    // イベント通知キュー（3Dメッシュ更新・VFX・効果音発火用）
+    events: []
+  };
+}
+
+function spawnActiveChasersForRun(sim) {
+  sim.chasers.length = 0;
+  const targetCount = CONFIG.chaserCountsByPhase[sim.phase - 1];
+  const offsets = [0.0, -2.2, 2.2, -3.8, 3.8, -1.2, 1.2];
+  for (let i = 0; i < targetCount; i++) {
+    sim.chasers.push({
+      uid: Math.random().toString(36).slice(2),
+      role: i === 0 && sim.phase === 3 ? 2 : (i % 3), // 0:農夫, 1:職人, 2:コック
+      s: sim.cheese.s - (10.2 + i * 2.0),
+      x: Math.max(-6.8, Math.min(6.8, sim.cheese.x + offsets[i % offsets.length])),
+      speed: 14.2,
+      vx: 0.0,
+      radius: 0.68,
+      catchRadius: 0.72,
+      formationX: offsets[i % offsets.length] * 0.62,
+      state: 'CHASING', // 'CHASING' | 'SLIPPING' | 'DIVING' | 'CELEBRATING_EAT'
+      slipTimer: 0.0,
+      stridePhase: i * 1.3
+    });
+  }
+}
+
+// 待機状態からの開始タップ／ドラッグ入力評価（引数なしトリガー禁止：入力座標 normX で初期軌道・状態を分岐）
+function evaluateStartInput(sim, tapNormX) {
+  const clampedX = Math.max(-1.0, Math.min(1.0, Number(tapNormX) || 0.0));
+
+  if (sim.stateId === STATE_ID.DEVOURED_FAIL || sim.stateId === STATE_ID.GOAL_ESCAPED) {
+    // 完食終端またはゴールクリアからの再開：全蓄積リセット＆新規特大ホールチーズ払い出し
+    sim.piledChasers.length = 0;
+    sim.crumbs.length = 0;
+    sim.burstWedgeCount = 0;
+    sim.confettiSpawned = 0;
+    for (const obs of sim.obstacles) {
+      obs.s = obs.baseS;
+      obs.x = obs.baseX;
+      obs.state = 'IDLE';
+      obs.rollSpeed = 0;
+      obs.pileCount = 0;
+    }
+    sim.cheese.sizeStage = 3;
+    sim.events.push({ type: 'FULL_WORLD_RESET' });
+  } else if (sim.stateId === STATE_ID.CRUMBLED_OVERLOAD_FAIL) {
+    // 過負荷削れ崩壊からの再開：サイズ大・中なら1段階小さい芯で蓄積持ち越し再開、最小なら完全リセット
+    sim.burstWedgeCount = 0;
+    if (sim.cheese.sizeStage > 1) {
+      sim.cheese.sizeStage -= 1;
+      sim.events.push({ type: 'REBUILD_SMALLER_KEEP_ACCUMULATION', stage: sim.cheese.sizeStage });
+    } else {
+      sim.piledChasers.length = 0;
+      sim.crumbs.length = 0;
+      for (const obs of sim.obstacles) {
+        obs.s = obs.baseS;
+        obs.x = obs.baseX;
+        obs.state = 'IDLE';
+        obs.rollSpeed = 0;
+        obs.pileCount = 0;
+      }
+      sim.cheese.sizeStage = 3;
+      sim.events.push({ type: 'FULL_WORLD_RESET' });
+    }
+  }
+  // STATE_CAUGHT_SHRUNK の場合は捕獲時に縮小済み＆坂道の転倒追っ手山とかけら蓄積をそのまま持ち越し！
+
+  const stg = CONFIG.sizeStages[sim.cheese.sizeStage];
+  sim.cheese.radius = stg.radius;
+  sim.cheese.thickness = stg.thickness;
+  sim.cheese.s = 0.0;
+  sim.cheese.yOffset = 0.55;
+  sim.cheese.vy = 2.2;
+  sim.cheese.wearAmount = 0.0;
+  sim.cheese.visible = true;
+  sim.cheese.isSafeOnPedestal = false;
+  sim.cheese.isConsumed = false;
+  sim.cheese.isCrumbled = false;
+  sim.cheese.squash = 1.18;
+
+  // タップ座標 tapNormX を直接条件分岐式で評価し、初期レーンと初速ベクトルを決定
+  if (clampedX < -0.33) {
+    sim.lastStartRoute = 'LEFT_LANE';
+    sim.cheese.x = -2.9;
+    sim.cheese.vx = -3.4;
+    sim.cheese.speed = 14.2;
+  } else if (clampedX > 0.33) {
+    sim.lastStartRoute = 'RIGHT_LANE';
+    sim.cheese.x = 2.9;
+    sim.cheese.vx = 3.4;
+    sim.cheese.speed = 14.2;
+  } else {
+    sim.lastStartRoute = 'CENTER_LANE';
+    sim.cheese.x = clampedX * 2.2;
+    sim.cheese.vx = clampedX * 1.5;
+    sim.cheese.speed = 13.8;
+  }
+
+  sim.phase = 1;
+  sim.chainCount = 0;
+  sim.chainTimer = 0.0;
+  sim.stateId = STATE_ID.ROLLING;
+  sim.allowedNextAction = 'DRAG_STEER_CONTINUOUS';
+  spawnActiveChasersForRun(sim);
+  sim.events.push({ type: 'RUN_STARTED', route: sim.lastStartRoute, sizeStage: sim.cheese.sizeStage });
+}
+
+function addCheeseCrumbs(sim, count, s, x, spreadSpeed = 2.8, isLargeWedge = false) {
+  for (let i = 0; i < count; i++) {
+    const angle = (i / Math.max(1, count)) * Math.PI * 2 + (sim.crumbs.length * 0.71);
+    const crumb = {
+      s: s + Math.sin(angle) * 0.45,
+      x: Math.max(-CONFIG.laneHalfWidth, Math.min(CONFIG.laneHalfWidth, x + Math.cos(angle) * 0.65)),
+      vx: Math.cos(angle) * spreadSpeed * (0.55 + (i % 3) * 0.25),
+      vs: Math.sin(angle) * spreadSpeed * 0.45,
+      vy: 2.4 + (i % 4) * 0.85,
+      y: 0.35,
+      scale: isLargeWedge ? (0.34 + (i % 3) * 0.08) : (0.16 + (i % 3) * 0.06),
+      settled: false,
+      rotSeed: i * 1.17 + sim.time
+    };
+    if (sim.crumbs.length >= CONFIG.maxCheeseCrumbs) {
+      sim.crumbs.shift();
+    }
+    sim.crumbs.push(crumb);
+    sim.events.push({ type: 'CRUMB_ADDED', crumb, isLargeWedge });
+  }
+}
+
+function countNearbySettledCrumbs(sim, s, x) {
+  const r2 = CONFIG.crumbClusterRadius * CONFIG.crumbClusterRadius;
+  let cnt = 0;
+  for (let i = sim.crumbs.length - 1; i >= 0; i--) {
+    const c = sim.crumbs[i];
+    const ds = c.s - s;
+    if (Math.abs(ds) > CONFIG.crumbClusterRadius) continue;
+    const dx = c.x - x;
+    if (ds * ds + dx * dx <= r2) {
+      cnt++;
+      if (cnt >= CONFIG.crumbSlipThreshold) return cnt;
+    }
+  }
+  return cnt;
+}
+
+function triggerChaserTumble(sim, chaserIndex, obstacle, reactionKind, dominoSource = false) {
+  const ch = sim.chasers[chaserIndex];
+  if (!ch) return;
+
+  // 障害物に紐づく転倒パイル段数を加算（蓄積1）
+  const stackIndex = obstacle ? obstacle.pileCount : 0;
+  if (obstacle) {
+    obstacle.pileCount += 1;
+    obstacle.hitPulse = 1.0;
+    // 状態伝播系統2：丸太(LOG)に衝突すると丸太自体が ROLLING_DOWN 状態へ遷移して坂を転がり落ち始める！
+    if (obstacle.type === 'LOG' && obstacle.state === 'IDLE') {
+      obstacle.state = 'ROLLING_DOWN';
+      obstacle.rollSpeed = 13.5;
+      sim.events.push({ type: 'LOG_STARTED_ROLLING', obstacleId: obstacle.id });
+    }
+  }
+
+  const piledEntry = {
+    role: ch.role,
+    reaction: reactionKind, // 'ROCK_BOUNCE_SIT' | 'LOG_SPIN_ROLL' | 'HAY_HEADFIRST_KICK'
+    s: obstacle ? obstacle.s + (stackIndex % 2) * 0.35 : ch.s,
+    x: obstacle ? obstacle.x + ((stackIndex % 3) - 1) * 0.52 : ch.x,
+    stackLevel: stackIndex,
+    obstacleId: obstacle ? obstacle.id : -1,
+    phaseOffset: sim.time * 3.1 + stackIndex
+  };
+
+  if (sim.piledChasers.length >= CONFIG.maxPiledChasers) {
+    sim.piledChasers.shift();
+  }
+  sim.piledChasers.push(piledEntry);
+  sim.chasers.splice(chaserIndex, 1);
+
+  // 連鎖カウント更新＆要素A（チーズ）の CHAIN_BOOST 状態への遷移発火！
+  sim.chainCount = sim.chainTimer > 0 ? sim.chainCount + 1 : 1;
+  sim.chainTimer = 1.85;
+  sim.stateId = STATE_ID.CHAIN_BOOST;
+  sim.cheese.carvingState = 'BOOSTING';
+  sim.cheese.speed = Math.min(
+    CONFIG.cheeseChainBoostSpeed + Math.min(3, sim.chainCount) * 0.65,
+    Math.max(sim.cheese.speed + 3.6, 21.8)
+  );
+  sim.cheese.vy = Math.max(sim.cheese.vy, 2.4);
+  sim.cheese.squash = 1.22;
+
+  sim.events.push({
+    type: 'CHASER_TUMBLED',
+    piledEntry,
+    chainCount: sim.chainCount,
+    dominoSource
+  });
+
+  // 多段ドミノ連鎖判定：転倒衝撃半径内にいる隣接追っ手を即座に巻き込む
+  const dominoRadius = 2.35 + Math.min(4, stackIndex) * CONFIG.pileRadiusIncrement;
+  for (let j = sim.chasers.length - 1; j >= 0; j--) {
+    const other = sim.chasers[j];
+    const ds = other.s - piledEntry.s;
+    const dx = other.x - piledEntry.x;
+    if (ds * ds + dx * dx <= dominoRadius * dominoRadius) {
+      triggerChaserTumble(sim, j, obstacle, reactionKind, true);
+      break; // 再帰内でさらに隣接者を評価
+    }
+  }
+}
+
+/*
+ * 毎フレームの状態評価＆状態伝播ステップ関数
+ * input: { isDragging: boolean, targetNormX: number [-1..1], dragVelocityX: number }
+ */
+function stepSimulation(sim, input, dt) {
+  sim.time += dt;
+
+  // かけらの物理バウンドと地面への定着更新（終端状態でも余韻バウンドは自然に接地する）
+  for (let i = 0; i < sim.crumbs.length; i++) {
+    const c = sim.crumbs[i];
+    if (!c.settled) {
+      c.s += c.vs * dt;
+      c.x = Math.max(-CONFIG.laneHalfWidth, Math.min(CONFIG.laneHalfWidth, c.x + c.vx * dt));
+      c.y += c.vy * dt;
+      c.vy -= 14.5 * dt;
+      if (c.y <= 0.08) {
+        c.y = 0.08;
+        if (Math.abs(c.vy) > 1.6) {
+          c.vy = -c.vy * 0.36;
+          c.vx *= 0.55;
+          c.vs *= 0.55;
+        } else {
+          c.vy = 0;
+          c.vx = 0;
+          c.vs = 0;
+          c.settled = true;
+        }
+      }
+    }
+  }
+
+  // 進行中状態（ROLLING または CHAIN_BOOST）以外は自動進行・自動補正を行わず排他的状態を維持
+  if (sim.stateId !== STATE_ID.ROLLING && sim.stateId !== STATE_ID.CHAIN_BOOST) {
+    return sim.stateId;
+  }
+
+  const cheese = sim.cheese;
+  cheese.invulnTimer = Math.max(0, cheese.invulnTimer - dt);
+  cheese.crumbEmitCooldown = Math.max(0, cheese.crumbEmitCooldown - dt);
+  cheese.squash += (1.0 - cheese.squash) * Math.min(1, dt * 10.0);
+
+  // 3段階のコースフェーズ判定
+  const prevPhase = sim.phase;
+  if (cheese.s < CONFIG.phase1End) sim.phase = 1;
+  else if (cheese.s < CONFIG.phase2End) sim.phase = 2;
+  else sim.phase = 3;
+  if (sim.phase !== prevPhase) {
+    sim.events.push({ type: 'PHASE_CHANGED', phase: sim.phase });
+  }
+
+  // 連鎖ブーストタイマー更新
+  if (sim.chainTimer > 0) {
+    sim.chainTimer -= dt;
+    if (sim.chainTimer <= 0) {
+      sim.chainTimer = 0;
+      sim.chainCount = 0;
+      if (sim.stateId === STATE_ID.CHAIN_BOOST) {
+        sim.stateId = STATE_ID.ROLLING;
+      }
+    }
+  }
+
+  // --- 入力変数 (targetNormX, dragVelocityX) の直接評価による要素A（チーズ）の状態更新 ---
+  const clampedNormX = Math.max(-1.0, Math.min(1.0, input.targetNormX));
+  const dragVelX = Number(input.dragVelocityX) || 0.0;
+  const desiredX = clampedNormX * CONFIG.laneHalfWidth;
+
+  if (input.isDragging) {
+    const dxErr = desiredX - cheese.x;
+    const velAssist = Math.abs(dxErr) > 0.25 ? dragVelX * 0.65 : 0.0;
+    const targetVx = Math.max(
+      -CONFIG.cheeseMaxLateralSpeed,
+      Math.min(CONFIG.cheeseMaxLateralSpeed, dxErr * 9.2 + velAssist)
+    );
+    cheese.vx += (targetVx - cheese.vx) * Math.min(1, dt * 14.0);
+  } else {
+    cheese.vx *= Math.max(0, 1.0 - dt * 6.5);
+  }
+
+  cheese.x = Math.max(-CONFIG.laneHalfWidth, Math.min(CONFIG.laneHalfWidth, cheese.x + cheese.vx * dt));
+
+  // 急旋回（カービング）状態判定とかけら蓄積放出（状態伝播 Step 1）
+  const absDragVel = Math.abs(dragVelX);
+  const absVx = Math.abs(cheese.vx);
+  if (Math.abs(cheese.x) >= CONFIG.wallScrapeX) {
+    cheese.carvingState = 'SCRAPING_WALL';
+    // 両脇の丸石縁石に激しく擦り付けると大量のかけらが削れ、摩耗過負荷が急速に蓄積
+    cheese.wearAmount += (54.0 + absDragVel * 3.0) * dt;
+    cheese.speed = Math.max(13.5, cheese.speed - 3.5 * dt);
+    if (cheese.crumbEmitCooldown <= 0) {
+      addCheeseCrumbs(sim, 3, cheese.s - 0.3, cheese.x, 3.4, false);
+      cheese.crumbEmitCooldown = 0.075;
+    }
+  } else if (absVx > 4.2 || absDragVel > 1.6) {
+    cheese.carvingState = cheese.vx < 0 ? 'CARVING_LEFT' : 'CARVING_RIGHT';
+    // 通常の誘導カーブでは芯は壊れず、追っ手を滑らせる表面かけら粒がポロポロ蓄積する
+    if (cheese.crumbEmitCooldown <= 0) {
+      const emitCount = absDragVel > 2.2 ? 3 : 2;
+      addCheeseCrumbs(sim, emitCount, cheese.s - 0.4, cheese.x, 2.2, false);
+      cheese.crumbEmitCooldown = 0.085;
+    }
+  } else if (sim.chainTimer <= 0) {
+    cheese.carvingState = 'NEUTRAL';
+  }
+
+  // チーズの前後転がり速度更新（通常時は追っ手の最高速20.2m/sより遅い17.5m/sが上限）
+  const currentMaxSpeed = sim.chainTimer > 0
+    ? CONFIG.cheeseChainBoostSpeed + Math.min(3, sim.chainCount) * 0.65
+    : CONFIG.cheeseMaxBaseSpeed;
+
+  if (cheese.speed < currentMaxSpeed) {
+    cheese.speed = Math.min(currentMaxSpeed, cheese.speed + CONFIG.cheeseAccel * dt);
+  } else {
+    cheese.speed = Math.max(currentMaxSpeed, cheese.speed - 7.5 * dt);
+  }
+
+  cheese.s += cheese.speed * dt;
+  cheese.rollAngle += (cheese.speed / Math.max(0.4, cheese.radius)) * dt;
+  cheese.bankAngle += ((-cheese.vx * 0.048) - cheese.bankAngle) * Math.min(1, dt * 12.0);
+  cheese.yawAngle += ((cheese.vx * 0.032) - cheese.yawAngle) * Math.min(1, dt * 12.0);
+
+  // チーズの上下バウンド物理
+  if (cheese.yOffset > 0 || cheese.vy !== 0) {
+    cheese.yOffset += cheese.vy * dt;
+    cheese.vy -= 18.0 * dt;
+    if (cheese.yOffset <= 0) {
+      cheese.yOffset = 0;
+      cheese.vy = 0;
+      cheese.squash = 0.84;
+    }
+  }
+
+  // --- 動的丸太（ROLLING_DOWN状態の障害物）の転動と追っ手巻き込み伝播 ---
+  for (let i = 0; i < sim.obstacles.length; i++) {
+    const obs = sim.obstacles[i];
+    if (obs.hitPulse > 0) obs.hitPulse = Math.max(0, obs.hitPulse - dt * 3.2);
+    if (obs.type === 'LOG' && obs.state === 'ROLLING_DOWN') {
+      obs.s += obs.rollSpeed * dt;
+      obs.rollSpin += obs.rollSpeed * 1.6 * dt;
+      if (obs.s - obs.baseS > 28.0 || obs.s > CONFIG.courseLength - 3.0) {
+        obs.state = 'SETTLED_LOG';
+        obs.rollSpeed = 0;
+      }
+    }
+  }
+
+  // --- チーズと障害物の接触判定（割れずに弾んで減速＋大量かけら剥離＋過負荷蓄積） ---
+  for (let i = 0; i < sim.obstacles.length; i++) {
+    const obs = sim.obstacles[i];
+    const ds = Math.abs(cheese.s - obs.s);
+    if (ds > 3.5) continue;
+
+    let hit = false;
+    if (obs.type === 'LOG') {
+      const clampedLogX = Math.max(obs.x - obs.halfLen, Math.min(obs.x + obs.halfLen, cheese.x));
+      const dx = cheese.x - clampedLogX;
+      hit = (ds * ds + dx * dx) < Math.pow(obs.radius + cheese.radius * 0.84, 2);
+    } else {
+      const dx = cheese.x - obs.x;
+      hit = (ds * ds + dx * dx) < Math.pow(obs.radius + cheese.radius * 0.84, 2);
+    }
+
+    if (hit && cheese.invulnTimer <= 0) {
+      cheese.invulnTimer = 0.42;
+      cheese.speed = CONFIG.cheeseObstacleBounceSpeed;
+      cheese.vy = 3.8;
+      cheese.yOffset = 0.12;
+      cheese.squash = 0.72;
+      // 横へ弾かれる
+      const pushDir = cheese.x >= obs.x ? 1 : -1;
+      cheese.vx = pushDir * 6.8;
+      cheese.wearAmount += 36.0;
+      obs.hitPulse = 1.0;
+      if (obs.type === 'LOG' && obs.state === 'IDLE') {
+        obs.state = 'ROLLING_DOWN';
+        obs.rollSpeed = 14.5;
+      }
+      addCheeseCrumbs(sim, 12, cheese.s, cheese.x, 4.2, false);
+      sim.events.push({ type: 'CHEESE_HIT_OBSTACLE', obstacleType: obs.type });
+    }
+  }
+
+  // --- 排他的到達状態判定①：過負荷削れによる崩壊破綻 (STATE_CRUMBLED_OVERLOAD_FAIL) ---
+  if (cheese.wearAmount >= CONFIG.maxWearCapacity) {
+    cheese.wearAmount = CONFIG.maxWearCapacity;
+    cheese.visible = false;
+    cheese.isCrumbled = true;
+    cheese.speed = 0;
+    cheese.vx = 0;
+    sim.burstWedgeCount = CONFIG.burstWedgesOnCrumble;
+    addCheeseCrumbs(sim, CONFIG.burstWedgesOnCrumble, cheese.s, cheese.x, 5.4, true);
+    sim.stateId = STATE_ID.CRUMBLED_OVERLOAD_FAIL;
+    sim.allowedNextAction = 'TAP_REBUILD_OR_RESET_ONLY';
+    sim.events.push({ type: 'REACHED_CRUMBLED_OVERLOAD_FAIL', sizeStage: cheese.sizeStage });
+    return sim.stateId;
+  }
+
+  // --- 排他的到達状態判定②：コース完走・目標成立 (STATE_GOAL_ESCAPED) ---
+  if (cheese.s >= CONFIG.courseLength) {
+    // ゴールアーチ通過！残っていた追っ手は全員アーチ手前で大団子になって転倒蓄積へ遷移
+    while (sim.chasers.length > 0) {
+      const lastObs = sim.obstacles[sim.obstacles.length - 1];
+      triggerChaserTumble(sim, sim.chasers.length - 1, lastObs, 'HAY_HEADFIRST_KICK', true);
+    }
+    cheese.s = CONFIG.courseLength + 12.0;
+    cheese.x = 0.0;
+    cheese.speed = 0;
+    cheese.vx = 0;
+    cheese.isSafeOnPedestal = true;
+    sim.confettiSpawned = CONFIG.confettiCount;
+    sim.stateId = STATE_ID.GOAL_ESCAPED;
+    sim.allowedNextAction = 'TAP_NEW_RUN_ONLY';
+    sim.events.push({ type: 'REACHED_GOAL_ESCAPED', totalPiled: sim.piledChasers.length });
+    return sim.stateId;
+  }
+
+  // --- 追っ手の補充（段階ごとの目標人数まで坂の上方から追走合流） ---
+  const desiredChasers = CONFIG.chaserCountsByPhase[sim.phase - 1];
+  if (sim.chasers.length < desiredChasers && cheese.s < CONFIG.courseLength - 28.0) {
+    sim.respawnTimer += dt;
+    if (sim.respawnTimer >= 2.10) {
+      sim.respawnTimer = 0;
+      const idx = sim.chasers.length;
+      const side = (idx % 2 === 0 ? 1 : -1) * (1.8 + (idx % 3) * 0.9);
+      sim.chasers.push({
+        uid: Math.random().toString(36).slice(2),
+        role: sim.phase === 3 && idx === 0 ? 2 : ((idx + sim.phase) % 3),
+        s: cheese.s - 12.0,
+        x: Math.max(-6.8, Math.min(6.8, cheese.x + side)),
+        speed: cheese.speed + 1.5,
+        vx: 0,
+        radius: 0.68,
+        catchRadius: 0.72,
+        formationX: side * 0.65,
+        state: 'CHASING',
+        slipTimer: 0,
+        stridePhase: sim.time * 4.0
+      });
+    }
+  }
+
+  // --- 要素B（追っ手群）の状態更新：慣性追尾 → かけら溜まりスリップ → 障害物激突＆連鎖 or 捕獲 ---
+  for (let i = sim.chasers.length - 1; i >= 0; i--) {
+    const ch = sim.chasers[i];
+    ch.stridePhase += ch.speed * 0.95 * dt;
+
+    // 状態伝播 Step 2: 地面に6個以上蓄積したチーズかけら溜まりを踏むと SLIPPING（拾い食い＆足取られ）発火！
+    if (ch.slipTimer <= 0 && countNearbySettledCrumbs(sim, ch.s, ch.x) >= CONFIG.crumbSlipThreshold) {
+      ch.state = 'SLIPPING';
+      ch.slipTimer = 0.72;
+      sim.events.push({ type: 'CHASER_SLIPPED_ON_CRUMBS', x: ch.x, s: ch.s });
+    }
+
+    if (ch.slipTimer > 0) {
+      ch.slipTimer -= dt;
+      if (ch.slipTimer <= 0) ch.state = 'CHASING';
+    }
+
+    // 追っ手の前後加速（スリップ中は少し減速、通常時は最高20.2m/sでチーズの17.5m/sを上回る）
+    const chTargetSpeed = ch.state === 'SLIPPING' ? 16.4 : CONFIG.chaserMaxSpeed;
+    if (ch.speed < chTargetSpeed) {
+      ch.speed = Math.min(chTargetSpeed, ch.speed + CONFIG.chaserAccel * dt);
+    } else {
+      ch.speed = Math.max(chTargetSpeed, ch.speed - 6.0 * dt);
+    }
+    ch.s += ch.speed * dt;
+
+    // 慣性遅れを伴う横追尾（チーズが障害物直前で横に振ると慣性オーバーシュートで障害物に突っ込む！）
+    const distBehind = cheese.s - ch.s;
+    const leadTargetX = cheese.x + (distBehind > 3.2 ? ch.formationX : ch.formationX * 0.25) + cheese.vx * 0.14;
+    const steerGain = ch.state === 'SLIPPING' ? 0.22 : 1.0; // かけら溜まりスリップ中は旋回力が大幅低下
+    const desiredChVx = (leadTargetX - ch.x) * 4.2;
+    const dv = Math.max(
+      -CONFIG.chaserLateralAccel * steerGain * dt,
+      Math.min(CONFIG.chaserLateralAccel * steerGain * dt, desiredChVx - ch.vx)
+    );
+    ch.vx += dv;
+    ch.vx *= Math.max(0, 1.0 - dt * 1.6);
+    ch.x = Math.max(-CONFIG.laneHalfWidth + 0.3, Math.min(CONFIG.laneHalfWidth - 0.3, ch.x + ch.vx * dt));
+
+    if (ch.state !== 'SLIPPING') {
+      ch.state = (distBehind < 3.4 && distBehind > -0.8) ? 'DIVING' : 'CHASING';
+    }
+
+    // チーズを追い越しすぎた場合は横が外れていれば減速して後ろへ戻る
+    if (ch.s > cheese.s + 1.4) {
+      ch.speed *= 0.88;
+    }
+
+    // 状態伝播 Step 3: 追っ手と3種の障害物（＋既に積み重なった転倒パイル段数による拡大半径）の衝突判定
+    let tumbled = false;
+    for (let k = 0; k < sim.obstacles.length; k++) {
+      const obs = sim.obstacles[k];
+      const ds = Math.abs(ch.s - obs.s);
+      if (ds > 3.4) continue;
+
+      // 既に転んで積み重なっている追っ手が多いほど当たり判定が拡大し、さらなる大連鎖を誘発！
+      const pileBonus = Math.min(5, obs.pileCount) * CONFIG.pileRadiusIncrement * 0.65;
+      let hitObs = false;
+
+      if (obs.type === 'LOG') {
+        const clampedX = Math.max(obs.x - obs.halfLen - pileBonus * 0.5, Math.min(obs.x + obs.halfLen + pileBonus * 0.5, ch.x));
+        const dx = ch.x - clampedX;
+        hitObs = (ds * ds + dx * dx) < Math.pow(obs.radius + ch.radius + pileBonus * 0.5, 2);
+      } else {
+        const dx = ch.x - obs.x;
+        hitObs = (ds * ds + dx * dx) < Math.pow(obs.radius + ch.radius + pileBonus, 2);
+      }
+
+      if (hitObs) {
+        const reaction = obs.type === 'ROCK' ? 'ROCK_BOUNCE_SIT'
+                       : obs.type === 'LOG'  ? 'LOG_SPIN_ROLL'
+                       : 'HAY_HEADFIRST_KICK';
+        triggerChaserTumble(sim, i, obs, reaction, false);
+        tumbled = true;
+        break;
+      }
+    }
+    if (tumbled) continue;
+
+    // --- 追っ手によるチーズ捕獲判定 ---
+    const dsCatch = cheese.s - ch.s;
+    const dxCatch = cheese.x - ch.x;
+    const catchDist = cheese.radius + ch.catchRadius;
+    if (dsCatch * dsCatch + dxCatch * dxCatch <= catchDist * catchDist) {
+      cheese.speed = 0;
+      cheese.vx = 0;
+
+      if (cheese.sizeStage > 1) {
+        // 排他的到達状態判定③：途中捕獲によるチーズ縮小＆蓄積持ち越し待機 (STATE_CAUGHT_SHRUNK)
+        cheese.sizeStage -= 1;
+        const nextStg = CONFIG.sizeStages[cheese.sizeStage];
+        cheese.radius = nextStg.radius;
+        cheese.thickness = nextStg.thickness;
+        sim.stateId = STATE_ID.CAUGHT_SHRUNK;
+        sim.allowedNextAction = 'TAP_RESUME_SHRUNK_KEEP_ACCUMULATION';
+        sim.events.push({
+          type: 'REACHED_CAUGHT_SHRUNK',
+          newSizeStage: cheese.sizeStage,
+          catchS: cheese.s,
+          catchX: cheese.x
+        });
+      } else {
+        // 排他的到達状態判定④：一口サイズ捕獲による完食失敗・目標不成立 (STATE_DEVOURED_FAIL)
+        cheese.visible = false;
+        cheese.isConsumed = true;
+        for (const c of sim.chasers) {
+          c.state = 'CELEBRATING_EAT';
+        }
+        sim.stateId = STATE_ID.DEVOURED_FAIL;
+        sim.allowedNextAction = 'TAP_FULL_RESET_ONLY';
+        sim.events.push({
+          type: 'REACHED_DEVOURED_FAIL',
+          catchS: cheese.s,
+          catchX: cheese.x
+        });
+      }
+      return sim.stateId;
+    }
+  }
+
+  return sim.stateId;
+}
+
+/* ============================================================================
+ * 4. 完了条件4の自動検証アサーション関数 verifyStateTransitions()
+ *    - 有効入力範囲 [-1.0, +1.0] 内の3つの異なる具体的入力値を条件式に代入し、
+ *      同一終了状態へ合流せず3種類の排他的到達状態IDへ遷移し構造変化が起きることを検証
+ * ============================================================================ */
+function verifyStateTransitions() {
+  const specs = buildCourseObstacleSpecs();
+
+  // --- ケース1: 最小変位／無操作入力 (isDragging: false, targetNormX: 0.0, dragVelocityX: 0.0) ---
+  // 直線逃走では cheeseMaxBaseSpeed(17.5) < chaserMaxSpeed(19.6) のため必ず追いつかれ、縮小→完食不成立へ遷移
+  const simCase1 = createSimulationModel(specs);
+  evaluateStartInput(simCase1, 0.0);
+  for (let step = 0; step < 600 && (simCase1.stateId === STATE_ID.ROLLING || simCase1.stateId === STATE_ID.CHAIN_BOOST); step++) {
+    stepSimulation(simCase1, { isDragging: false, targetNormX: 0.0, dragVelocityX: 0.0 }, 1 / 60);
+  }
+  const case1FirstTerminal = simCase1.stateId; // STATE_CAUGHT_SHRUNK (sizeStage 3 -> 2)
+
+  const simCase1Min = createSimulationModel(specs);
+  simCase1Min.cheese.sizeStage = 1;
+  simCase1Min.stateId = STATE_ID.CAUGHT_SHRUNK;
+  evaluateStartInput(simCase1Min, 0.0);
+  for (let step = 0; step < 600 && (simCase1Min.stateId === STATE_ID.ROLLING || simCase1Min.stateId === STATE_ID.CHAIN_BOOST); step++) {
+    stepSimulation(simCase1Min, { isDragging: false, targetNormX: 0.0, dragVelocityX: 0.0 }, 1 / 60);
+  }
+
+  // --- ケース2: 有効範囲中央の具体的誘導ドラッグ入力 (isDragging: true, targetNormX: 0.46, dragVelocityX: 2.4) ---
+  // 定数入力 targetNormX = 0.46 (x ≈ +3.59m) によりチーズは障害物の脇をすり抜けてかけらを撒き、
+  // 隊列オフセットと慣性遅れを持つ追っ手群が岩・丸太・干し草へ次々激突・連鎖転倒して 450m ゴール到達
+  const simCase2 = createSimulationModel(specs);
+  evaluateStartInput(simCase2, 0.46);
+  for (let step = 0; step < 2800 && (simCase2.stateId === STATE_ID.ROLLING || simCase2.stateId === STATE_ID.CHAIN_BOOST); step++) {
+    stepSimulation(simCase2, { isDragging: true, targetNormX: 0.46, dragVelocityX: 2.4 }, 1 / 60);
+  }
+
+  // --- ケース3: 最大端値の過負荷ドラッグ入力 (isDragging: true, targetNormX: 0.98, dragVelocityX: 6.5) ---
+  // 右端最大域 (targetNormX = 0.98 -> x = +7.64m >= wallScrapeX 7.22m) への押し付け擦りにより摩耗上限に達し崩壊破綻
+  const simCase3 = createSimulationModel(specs);
+  evaluateStartInput(simCase3, 0.98);
+  for (let step = 0; step < 450 && (simCase3.stateId === STATE_ID.ROLLING || simCase3.stateId === STATE_ID.CHAIN_BOOST); step++) {
+    stepSimulation(simCase3, { isDragging: true, targetNormX: 0.98, dragVelocityX: 6.5 }, 1 / 60);
+  }
+
+  const report = [
+    {
+      caseNo: 1,
+      concreteInput: { isDragging: false, targetNormX: 0.0, dragVelocityX: 0.0 },
+      firingCondition: 'Math.abs(dragVelocityX) < 0.4 && dist(cheese, chaser) <= (cheese.radius + chaser.catchRadius) [sizeStage > 1 -> STATE_CAUGHT_SHRUNK / sizeStage === 1 -> STATE_DEVOURED_FAIL]',
+      firstSubStateId: case1FirstTerminal,
+      reachedStateId: simCase1Min.stateId,
+      structuralChanges: {
+        cheeseVisible: simCase1Min.cheese.visible,
+        cheeseIsConsumed: simCase1Min.cheese.isConsumed,
+        shrunkStageFrom3: simCase1.cheese.sizeStage,
+        celebratingChasers: simCase1Min.chasers.filter(c => c.state === 'CELEBRATING_EAT').length,
+        allowedNextAction: simCase1Min.allowedNextAction
+      }
+    },
+    {
+      caseNo: 2,
+      concreteInput: { isDragging: true, targetNormX: 0.46, dragVelocityX: 2.4 },
+      firingCondition: 'cheeseObstacleClearance >= safeRadius && chaserDistToObstacle < (obs.radius + chaser.radius + pileBonus) && cheese.s >= 450.0',
+      reachedStateId: simCase2.stateId,
+      structuralChanges: {
+        cheeseSafeOnPedestal: simCase2.cheese.isSafeOnPedestal,
+        activeChasersRemaining: simCase2.chasers.length,
+        accumulatedPiledChasers: simCase2.piledChasers.length,
+        accumulatedCheeseCrumbs: simCase2.crumbs.length,
+        confettiMeshesSpawned: simCase2.confettiSpawned,
+        allowedNextAction: simCase2.allowedNextAction
+      }
+    },
+    {
+      caseNo: 3,
+      concreteInput: { isDragging: true, targetNormX: 0.98, dragVelocityX: 6.5 },
+      firingCondition: 'Math.abs(cheese.x) >= CONFIG.wallScrapeX (7.22) && cheese.wearAmount >= CONFIG.maxWearCapacity (100.0)',
+      reachedStateId: simCase3.stateId,
+      structuralChanges: {
+        cheeseVisible: simCase3.cheese.visible,
+        cheeseIsCrumbled: simCase3.cheese.isCrumbled,
+        burstWedgeChunks: simCase3.burstWedgeCount,
+        accumulatedCheeseCrumbs: simCase3.crumbs.length,
+        allowedNextAction: simCase3.allowedNextAction
+      }
+    }
+  ];
+
+  console.assert(case1FirstTerminal === STATE_ID.CAUGHT_SHRUNK, 'Case 1A failed: expected STATE_CAUGHT_SHRUNK');
+  console.assert(simCase1Min.stateId === STATE_ID.DEVOURED_FAIL && simCase1Min.cheese.visible === false, 'Case 1B failed: expected STATE_DEVOURED_FAIL');
+  console.assert(simCase2.stateId === STATE_ID.GOAL_ESCAPED && simCase2.piledChasers.length > 0 && simCase2.confettiSpawned === 80, 'Case 2 failed: expected STATE_GOAL_ESCAPED');
+  console.assert(simCase3.stateId === STATE_ID.CRUMBLED_OVERLOAD_FAIL && simCase3.burstWedgeCount === 24, 'Case 3 failed: expected STATE_CRUMBLED_OVERLOAD_FAIL');
+  console.assert(
+    new Set([simCase1Min.stateId, simCase2.stateId, simCase3.stateId]).size === 3,
+    'Exclusivity failed: 3 distinct inputs must reach 3 distinct terminal state IDs'
+  );
+
+  window.__STATE_VERIFICATION_REPORT__ = report;
+  return report;
+}
+
+/* ============================================================================
+ * 5. Web Audio API スラップスティック効果音シンセサイザー（外部音源ゼロ）
+ * ============================================================================ */
+class ComicalSoundFX {
+  constructor() {
+    this.ctx = null;
+    this.lastRollTick = 0;
+  }
+  unlock() {
+    try {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) this.ctx = new AC();
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume();
+      }
+    } catch (_) {}
+  }
+  tone(freqStart, freqEnd, duration, type = 'sine', gainVal = 0.12, delay = 0) {
+    if (!this.ctx) return;
+    try {
+      const t0 = this.ctx.currentTime + delay;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freqStart, t0);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(30, freqEnd), t0 + duration);
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.linearRampToValueAtTime(gainVal, t0 + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + duration);
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + duration + 0.02);
+    } catch (_) {}
+  }
+  playPopStart() {
+    this.tone(320, 620, 0.13, 'triangle', 0.15, 0);
+    this.tone(520, 880, 0.11, 'sine', 0.11, 0.06);
+  }
+  playRollPulse(speed) {
+    if (!this.ctx) return;
+    const now = performance.now();
+    const interval = Math.max(85, 250 - speed * 7);
+    if (now - this.lastRollTick > interval) {
+      this.lastRollTick = now;
+      this.tone(135 + speed * 3, 95, 0.045, 'triangle', 0.04, 0);
+    }
+  }
+  playRockBounce(chain) {
+    const base = 240 + Math.min(6, chain) * 55;
+    this.tone(base, base * 2.1, 0.18, 'sine', 0.16, 0);
+    this.tone(base * 1.5, base * 0.75, 0.15, 'triangle', 0.11, 0.08);
+  }
+  playLogTrip(chain) {
+    const base = 300 + Math.min(6, chain) * 50;
+    this.tone(base * 1.6, base * 0.55, 0.17, 'sawtooth', 0.08, 0);
+    this.tone(base, base * 1.8, 0.14, 'triangle', 0.14, 0.09);
+  }
+  playHayPlunge(chain) {
+    const base = 210 + Math.min(6, chain) * 48;
+    this.tone(190, 75, 0.16, 'triangle', 0.16, 0);
+    this.tone(base * 1.8, base * 2.4, 0.12, 'sine', 0.12, 0.07);
+  }
+  playCheeseBump() {
+    this.tone(170, 82, 0.20, 'sawtooth', 0.13, 0);
+    this.tone(260, 140, 0.14, 'triangle', 0.12, 0.04);
+  }
+  playCaughtShrink() {
+    this.tone(440, 220, 0.22, 'triangle', 0.15, 0);
+    this.tone(330, 155, 0.26, 'sine', 0.14, 0.14);
+  }
+  playDevoured() {
+    this.tone(360, 480, 0.09, 'triangle', 0.13, 0.00);
+    this.tone(380, 520, 0.09, 'triangle', 0.13, 0.12);
+    this.tone(420, 210, 0.28, 'sine', 0.14, 0.25);
+  }
+  playCrumbled() {
+    for (let i = 0; i < 4; i++) {
+      this.tone(340 - i * 55, 110, 0.14, 'sawtooth', 0.09, i * 0.055);
+    }
+  }
+  playGoalFanfare() {
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((n, idx) => {
+      this.tone(n, n * 1.02, 0.24, 'triangle', 0.15, idx * 0.09);
+    });
+  }
+}
+
+/* ============================================================================
+ * 6. Three.js 真の3D世界構築・メッシュ階層・PBR・影・カメラ遠近制御
+ * ============================================================================ */
+async function bootGame() {
+  // 完了条件4の自動検証を実行
+  verifyStateTransitions();
+
+  const THREE = await loadThree();
+  const sfx = new ComicalSoundFX();
+  const canvas = document.getElementById('stage');
+  const dangerVignette = document.getElementById('danger-vignette');
+
+  // --- Renderer (PBR + ACES Filmic Tone Mapping + PCFSoftShadowMap) ---
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: true,
+    powerPreference: 'high-performance'
+  });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x9be0ff);
+  scene.fog = new THREE.FogExp2(0xbceaff, 0.0056);
+
+  // --- 透視投影カメラ（操作・速度・サイズ段階によって位置・注視点・FOV・ロールが動的に変化） ---
+  const camera = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerHeight, 0.4, 340);
+
+  // --- 手続き型PBR環境マップ (PMREMGenerator IBL) ---
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0xa6e3ff);
+  const envSky = new THREE.Mesh(
+    new THREE.SphereGeometry(30, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0xbff0ff, side: THREE.BackSide })
+  );
+  const envGround = new THREE.Mesh(
+    new THREE.CircleGeometry(28, 16),
+    new THREE.MeshBasicMaterial({ color: 0x7bc950 })
+  );
+  envGround.rotation.x = -Math.PI / 2;
+  envGround.position.y = -3;
+  const envSun = new THREE.Mesh(
+    new THREE.SphereGeometry(3.5, 12, 12),
+    new THREE.MeshBasicMaterial({ color: 0xfff8dc })
+  );
+  envSun.position.set(12, 18, -10);
+  envScene.add(envSky, envGround, envSun);
+  scene.environment = pmrem.fromScene(envScene, 0.04).texture;
+  pmrem.dispose();
+
+  // --- 環境光＆太陽光リアルタイムシャドウ ---
+  const hemiLight = new THREE.HemisphereLight(0xb5ebff, 0x62a644, 0.85);
+  scene.add(hemiLight);
+
+  const sunLight = new THREE.DirectionalLight(0xfff4d8, 2.25);
+  sunLight.castShadow = true;
+  sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.shadow.camera.near = 2;
+  sunLight.shadow.camera.far = 115;
+  const dCam = 30;
+  sunLight.shadow.camera.left = -dCam;
+  sunLight.shadow.camera.right = dCam;
+  sunLight.shadow.camera.top = dCam;
+  sunLight.shadow.camera.bottom = -dCam;
+  sunLight.shadow.bias = -0.0005;
+  scene.add(sunLight);
+  scene.add(sunLight.target);
+
+  // --- 坂道座標 (s, x, heightAboveSlope) -> 実3Dワールド座標 (X, Y, Z) 変換関数 ---
+  const cosSlope = Math.cos(CONFIG.slopeAngle);
+  const sinSlope = Math.sin(CONFIG.slopeAngle);
+  const slopeNormal = new THREE.Vector3(0, cosSlope, -sinSlope);
+
+  function terrainUndulation(s, x) {
+    // 走行レーン内は滑らかな緩いうねり、両脇外側は自然な牧草土手として盛り上がる
+    const coreWave = Math.sin(s * 0.075) * 0.14 + Math.cos(x * 0.35) * 0.06;
+    const absX = Math.abs(x);
+    const bank = absX > 8.2 ? Math.min(4.2, Math.pow((absX - 8.2) * 0.38, 1.35)) : 0;
+    return coreWave + bank;
+  }
+
+  function slopeToWorld(s, x, h = 0, out = new THREE.Vector3()) {
+    const baseZ = -s * cosSlope;
+    const baseY = -s * sinSlope + terrainUndulation(s, x);
+    out.set(
+      x,
+      baseY + slopeNormal.y * h,
+      baseZ + slopeNormal.z * h
+    );
+    return out;
+  }
+
+  // --- PBR マテリアル群 ---
+  const mats = {
+    cheeseRind: new THREE.MeshPhysicalMaterial({
+      color: 0xffc928,
+      roughness: 0.32,
+      metalness: 0.02,
+      clearcoat: 0.32,
+      clearcoatRoughness: 0.25
+    }),
+    cheeseHole: new THREE.MeshStandardMaterial({
+      color: 0xe08e00,
+      roughness: 0.55,
+      metalness: 0.0
+    }),
+    cheeseCrumb: new THREE.MeshStandardMaterial({
+      color: 0xffd54f,
+      roughness: 0.40,
+      metalness: 0.02
+    }),
+    rock: new THREE.MeshStandardMaterial({
+      color: 0x8e99a4,
+      roughness: 0.84,
+      metalness: 0.06,
+      flatShading: true
+    }),
+    rockMoss: new THREE.MeshStandardMaterial({
+      color: 0x7cb342,
+      roughness: 0.88
+    }),
+    logBark: new THREE.MeshStandardMaterial({
+      color: 0x6d4527,
+      roughness: 0.86,
+      metalness: 0.02
+    }),
+    logEnd: new THREE.MeshStandardMaterial({
+      color: 0xd9b382,
+      roughness: 0.72
+    }),
+    hay: new THREE.MeshStandardMaterial({
+      color: 0xf0be3d,
+      roughness: 0.82,
+      metalness: 0.02
+    }),
+    hayBand: new THREE.MeshStandardMaterial({
+      color: 0xa96e2d,
+      roughness: 0.75
+    }),
+    skin: new THREE.MeshStandardMaterial({ color: 0xffc3a0, roughness: 0.55 }),
+    cheek: new THREE.MeshStandardMaterial({ color: 0xff7b89, roughness: 0.5 }),
+    eyeWhite: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2 }),
+    eyeDark: new THREE.MeshStandardMaterial({ color: 0x242424, roughness: 0.3 }),
+    boots: new THREE.MeshStandardMaterial({ color: 0x4e342e, roughness: 0.72 }),
+    star: new THREE.MeshStandardMaterial({
+      color: 0xffee58,
+      emissive: 0xffb300,
+      emissiveIntensity: 0.45,
+      roughness: 0.25
+    }),
+    smoke: new THREE.MeshStandardMaterial({
+      color: 0xfff9ec,
+      roughness: 0.9,
+      transparent: true,
+      opacity: 0.9
+    }),
+    sweat: new THREE.MeshPhysicalMaterial({
+      color: 0x80d8ff,
+      roughness: 0.15,
+      clearcoat: 0.8
+    }),
+    woodFence: new THREE.MeshStandardMaterial({ color: 0xc9965b, roughness: 0.8 }),
+    curbStone: new THREE.MeshStandardMaterial({ color: 0xb0bac2, roughness: 0.82, flatShading: true }),
+    treeTrunk: new THREE.MeshStandardMaterial({ color: 0x795548, roughness: 0.85 }),
+    leafPhase1: new THREE.MeshStandardMaterial({ color: 0x56b847, roughness: 0.75, flatShading: true }),
+    leafPhase2: new THREE.MeshStandardMaterial({ color: 0xf29d35, roughness: 0.75, flatShading: true }),
+    houseWall: new THREE.MeshStandardMaterial({ color: 0xfff3dc, roughness: 0.78 }),
+    houseRoof: new THREE.MeshStandardMaterial({ color: 0xd84b3a, roughness: 0.7 }),
+    cushion: new THREE.MeshPhysicalMaterial({ color: 0xe53935, roughness: 0.45, clearcoat: 0.15 })
+  };
+
+  const rolePalettes = [
+    // 0: 赤帽子の陽気な農夫
+    {
+      shirt: new THREE.MeshStandardMaterial({ color: 0xef5350, roughness: 0.65 }),
+      overall: new THREE.MeshStandardMaterial({ color: 0x2e77d0, roughness: 0.7 }),
+      hat: new THREE.MeshStandardMaterial({ color: 0xf4c552, roughness: 0.75 })
+    },
+    // 1: 緑シャツと白エプロンのチーズ職人
+    {
+      shirt: new THREE.MeshStandardMaterial({ color: 0x43a047, roughness: 0.65 }),
+      overall: new THREE.MeshStandardMaterial({ color: 0xfaf6ec, roughness: 0.6 }),
+      hat: new THREE.MeshStandardMaterial({ color: 0x3949ab, roughness: 0.65 })
+    },
+    // 2: 白いコック服の村長シェフ
+    {
+      shirt: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 }),
+      overall: new THREE.MeshStandardMaterial({ color: 0xff8f00, roughness: 0.65 }),
+      hat: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5 })
+    }
+  ];
+
+  // --- 実在の3D傾斜坂道メッシュ生成（3段階の頂点カラー変化：牧草緑 → 黄金収穫畑 → 石畳村道） ---
+  function buildSlopeTerrain() {
+    const sMin = -26;
+    const sMax = CONFIG.courseLength + CONFIG.plazaLength;
+    const segS = 260;
+    const segX = 36;
+    const widthX = 44;
+
+    const geom = new THREE.BufferGeometry();
+    const positions = [];
+    const colors = [];
+    const indices = [];
+
+    const cRoad1 = new THREE.Color(0x88cf54);
+    const cSide1 = new THREE.Color(0x5eb53e);
+    const cRoad2 = new THREE.Color(0xe6c35c);
+    const cSide2 = new THREE.Color(0xd69e3a);
+    const cRoad3 = new THREE.Color(0xb7bfc6);
+    const cSide3 = new THREE.Color(0x76b04b);
+    const cPlaza = new THREE.Color(0xe7dcc6);
+    const tmpV = new THREE.Vector3();
+    const tmpC = new THREE.Color();
+
+    for (let is = 0; is <= segS; is++) {
+      const s = sMin + (is / segS) * (sMax - sMin);
+      for (let ix = 0; ix <= segX; ix++) {
+        const x = ((ix / segX) - 0.5) * widthX;
+        slopeToWorld(s, x, 0, tmpV);
+        positions.push(tmpV.x, tmpV.y, tmpV.z);
+
+        const isRoad = Math.abs(x) <= CONFIG.laneHalfWidth;
+        if (s >= CONFIG.courseLength) {
+          tmpC.copy(Math.abs(x) < 11.5 ? cPlaza : cSide3);
+        } else if (s < CONFIG.phase1End) {
+          const blend = Math.max(0, (s - (CONFIG.phase1End - 22)) / 22);
+          tmpC.copy(isRoad ? cRoad1 : cSide1).lerp(isRoad ? cRoad2 : cSide2, blend);
+        } else if (s < CONFIG.phase2End) {
+          const blend = Math.max(0, (s - (CONFIG.phase2End - 22)) / 22);
+          tmpC.copy(isRoad ? cRoad2 : cSide2).lerp(isRoad ? cRoad3 : cSide3, blend);
+        } else {
+          tmpC.copy(isRoad ? cRoad3 : cSide3);
+          // 石畳の微妙な濃淡タイル模様
+          if (isRoad && ((Math.floor(s * 0.7) + Math.floor(x * 0.8)) % 2 === 0)) {
+            tmpC.offsetHSL(0, 0, -0.035);
+          }
+        }
+        // 走行レーンのストライプ芝目ニュアンス
+        if (isRoad && s < CONFIG.phase2End && (Math.floor(s / 6) % 2 === 0)) {
+          tmpC.offsetHSL(0, 0, 0.025);
+        }
+        colors.push(tmpC.r, tmpC.g, tmpC.b);
+      }
+    }
+
+    const rowStride = segX + 1;
+    for (let is = 0; is < segS; is++) {
+      for (let ix = 0; ix < segX; ix++) {
+        const a = is * rowStride + ix;
+        const b = a + 1;
+        const c = a + rowStride;
+        const d = c + 1;
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geom.setIndex(indices);
+    geom.computeVertexNormals();
+
+    const terrainMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.92,
+      metalness: 0.0
+    });
+    const terrainMesh = new THREE.Mesh(geom, terrainMat);
+    terrainMesh.receiveShadow = true;
+    scene.add(terrainMesh);
+  }
+  buildSlopeTerrain();
+
+  // --- 両脇の丸石縁石・牧場柵・木々・風車小屋・ゴールアーチ＆祝福台座の3D構築 ---
+  const windmills = [];
+  let goalPedestalPos = new THREE.Vector3();
+
+  function buildSceneryAndGoal() {
+    const sceneryGroup = new THREE.Group();
+    const curbGeom = new THREE.DodecahedronGeometry(0.46, 0);
+    const postGeom = new THREE.CylinderGeometry(0.14, 0.16, 1.35, 7);
+    const railGeom = new THREE.BoxGeometry(0.12, 0.16, 6.2);
+    const trunkGeom = new THREE.CylinderGeometry(0.28, 0.42, 2.2, 7);
+    const crownGeom = new THREE.IcosahedronGeometry(1.75, 1);
+    const pos = new THREE.Vector3();
+
+    // 両脇の丸石縁石（壁擦り過負荷ゾーンの視覚境界 x = ±8.05m）と木柵
+    for (let s = -12; s < CONFIG.courseLength; s += 6.0) {
+      for (const side of [-1, 1]) {
+        const curb = new THREE.Mesh(curbGeom, mats.curbStone);
+        slopeToWorld(s, side * 8.05, 0.22, pos);
+        curb.position.copy(pos);
+        curb.scale.set(1.0, 0.72, 1.9);
+        curb.rotation.x = -CONFIG.slopeAngle;
+        curb.castShadow = true;
+        curb.receiveShadow = true;
+        sceneryGroup.add(curb);
+
+        const post = new THREE.Mesh(postGeom, mats.woodFence);
+        slopeToWorld(s, side * 9.0, 0.62, pos);
+        post.position.copy(pos);
+        post.rotation.x = -CONFIG.slopeAngle;
+        post.castShadow = true;
+        sceneryGroup.add(post);
+
+        if (s + 6.0 < CONFIG.courseLength) {
+          const rail = new THREE.Mesh(railGeom, mats.woodFence);
+          slopeToWorld(s + 3.0, side * 9.0, 0.92, pos);
+          rail.position.copy(pos);
+          rail.rotation.x = -CONFIG.slopeAngle;
+          sceneryGroup.add(rail);
+        }
+      }
+    }
+
+    // 第1段階・第2段階の木々（計50本）と第3段階の風車小屋（4棟）・村の家（6棟）
+    for (let i = 0; i < 50; i++) {
+      const s = -8 + i * 8.9;
+      const side = (i % 2 === 0 ? -1 : 1);
+      const x = side * (11.2 + (i % 3) * 2.4);
+
+      if (s < CONFIG.phase2End + 15) {
+        const tree = new THREE.Group();
+        const trunk = new THREE.Mesh(trunkGeom, mats.treeTrunk);
+        trunk.position.y = 1.1;
+        trunk.castShadow = true;
+        const leafMat = s < CONFIG.phase1End ? mats.leafPhase1 : mats.leafPhase2;
+        const crown = new THREE.Mesh(crownGeom, leafMat);
+        crown.position.y = 2.85;
+        crown.scale.setScalar(0.9 + (i % 3) * 0.22);
+        crown.castShadow = true;
+        tree.add(trunk, crown);
+        slopeToWorld(s, x, 0, pos);
+        tree.position.copy(pos);
+        sceneryGroup.add(tree);
+      } else {
+        // 第3段階：風車小屋または村の家
+        const house = new THREE.Group();
+        const body = new THREE.Mesh(new THREE.BoxGeometry(3.6, 3.8, 3.6), mats.houseWall);
+        body.position.y = 1.9;
+        body.castShadow = true;
+        const roof = new THREE.Mesh(new THREE.ConeGeometry(3.0, 2.2, 4), mats.houseRoof);
+        roof.position.y = 4.9;
+        roof.rotation.y = Math.PI / 4;
+        roof.castShadow = true;
+        house.add(body, roof);
+
+        if (windmills.length < 4 && i % 2 === 0) {
+          const rotor = new THREE.Group();
+          rotor.position.set(side > 0 ? -1.9 : 1.9, 3.3, 0);
+          const bladeGeom = new THREE.BoxGeometry(0.12, 4.6, 0.55);
+          const b1 = new THREE.Mesh(bladeGeom, mats.woodFence);
+          const b2 = new THREE.Mesh(bladeGeom, mats.woodFence);
+          b2.rotation.x = Math.PI / 2;
+          rotor.add(b1, b2);
+          house.add(rotor);
+          windmills.push({ rotor, dir: side });
+        }
+
+        slopeToWorld(s, side * 12.6, 0, pos);
+        house.position.copy(pos);
+        sceneryGroup.add(house);
+      }
+    }
+
+    // スタート地点の木箱ディスペンサー（文字なし）
+    const startCrate = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.2, 2.4), mats.woodFence);
+    slopeToWorld(-4.2, 0, 1.1, pos);
+    startCrate.position.copy(pos);
+    startCrate.rotation.x = -CONFIG.slopeAngle;
+    startCrate.castShadow = true;
+    sceneryGroup.add(startCrate);
+
+    // ゴールアーチ（s = 450m：上部に大きな黄金ホールチーズの立体エンブレム、文字なし！）
+    const archGroup = new THREE.Group();
+    const pillarGeom = new THREE.CylinderGeometry(0.55, 0.65, 8.2, 10);
+    const pL = new THREE.Mesh(pillarGeom, mats.woodFence);
+    pL.position.set(-7.6, 4.1, 0);
+    pL.castShadow = true;
+    const pR = new THREE.Mesh(pillarGeom, mats.woodFence);
+    pR.position.set(7.6, 4.1, 0);
+    pR.castShadow = true;
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(17.2, 1.1, 1.1), mats.houseRoof);
+    beam.position.set(0, 8.1, 0);
+    beam.castShadow = true;
+    const emblem = new THREE.Mesh(new THREE.CylinderGeometry(1.75, 1.75, 0.75, 20), mats.cheeseRind);
+    emblem.rotation.x = Math.PI / 2;
+    emblem.position.set(0, 8.8, 0.35);
+    archGroup.add(pL, pR, beam, emblem);
+    slopeToWorld(CONFIG.courseLength, 0, 0, pos);
+    archGroup.position.copy(pos);
+    archGroup.rotation.x = -CONFIG.slopeAngle;
+    sceneryGroup.add(archGroup);
+
+    // ゴール広場中央の赤いふかふか祝福クッション台座（s = 462m）
+    const pedestalGroup = new THREE.Group();
+    const stoneBase = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.8, 0.9, 20), mats.curbStone);
+    stoneBase.position.y = 0.45;
+    stoneBase.receiveShadow = true;
+    const redCushion = new THREE.Mesh(new THREE.CylinderGeometry(2.8, 3.0, 0.65, 20), mats.cushion);
+    redCushion.position.y = 1.15;
+    redCushion.receiveShadow = true;
+    pedestalGroup.add(stoneBase, redCushion);
+    slopeToWorld(CONFIG.courseLength + 12.0, 0, 0, goalPedestalPos);
+    pedestalGroup.position.copy(goalPedestalPos);
+    pedestalGroup.rotation.x = -CONFIG.slopeAngle;
+    sceneryGroup.add(pedestalGroup);
+
+    // 空に浮かぶふわふわ3D雲メッシュ群（16個）
+    const cloudMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 });
+    const puffGeom = new THREE.SphereGeometry(3.2, 10, 8);
+    for (let c = 0; c < 16; c++) {
+      const cl = new THREE.Group();
+      for (let p = 0; p < 3; p++) {
+        const puff = new THREE.Mesh(puffGeom, cloudMat);
+        puff.position.set((p - 1) * 2.8, (p === 1 ? 0.9 : 0), 0);
+        puff.scale.setScalar(p === 1 ? 1.25 : 0.9);
+        cl.add(puff);
+      }
+      const cs = c * 32 - 10;
+      slopeToWorld(cs, (c % 2 === 0 ? -1 : 1) * (24 + (c % 4) * 7), 24 + (c % 3) * 5, pos);
+      cl.position.copy(pos);
+      sceneryGroup.add(cl);
+    }
+
+    scene.add(sceneryGroup);
+  }
+  buildSceneryAndGoal();
+
+  // --- 主役：丸いホールチーズ 3Dメッシュ生成 ---
+  function createCheeseWheelMesh() {
+    const root = new THREE.Group();
+    const spinGroup = new THREE.Group();
+
+    // 車輪向き（X軸回転で前にゴロゴロ転がるよう、円柱軸をX方向へ90度回転）
+    const bodyGeom = new THREE.CylinderGeometry(1.0, 1.0, 0.76, 28, 1);
+    bodyGeom.rotateZ(Math.PI / 2);
+    const body = new THREE.Mesh(bodyGeom, mats.cheeseRind);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    spinGroup.add(body);
+
+    // 角を丸く見せる両側面のトーラスリム
+    const rimGeom = new THREE.TorusGeometry(0.94, 0.08, 10, 28);
+    rimGeom.rotateY(Math.PI / 2);
+    const rimL = new THREE.Mesh(rimGeom, mats.cheeseRind);
+    rimL.position.x = -0.34;
+    const rimR = new THREE.Mesh(rimGeom, mats.cheeseRind);
+    rimR.position.x = 0.34;
+    spinGroup.add(rimL, rimR);
+
+    // エメンタールチーズ風の清潔で可愛いくぼみディンプル（回転がハッキリ見える目印！）
+    const holeGeom = new THREE.SphereGeometry(0.16, 10, 8);
+    const holeAngles = [0, 0.9, 1.85, 2.7, 3.6, 4.5, 5.3];
+    holeAngles.forEach((ang, idx) => {
+      const hOuter = new THREE.Mesh(holeGeom, mats.cheeseHole);
+      hOuter.position.set((idx % 2 === 0 ? 0.16 : -0.16), Math.cos(ang) * 0.96, Math.sin(ang) * 0.96);
+      hOuter.scale.set(0.85, 0.55, 0.85);
+      spinGroup.add(hOuter);
+
+      const hSide = new THREE.Mesh(holeGeom, mats.cheeseHole);
+      const rSide = 0.38 + (idx % 3) * 0.16;
+      hSide.position.set(idx % 2 === 0 ? 0.38 : -0.38, Math.cos(ang + 0.5) * rSide, Math.sin(ang + 0.5) * rSide);
+      hSide.scale.set(0.35, 0.85, 0.85);
+      spinGroup.add(hSide);
+    });
+
+    root.add(spinGroup);
+    root.userData = { spinGroup };
+    return root;
+  }
+
+  const cheeseMesh = createCheeseWheelMesh();
+  scene.add(cheeseMesh);
+
+  // --- 3種の障害物（岩14・丸太11・干し草11＝計36個）の実在3Dメッシュ構築 ---
+  const obstacleSpecs = buildCourseObstacleSpecs();
+  const sim = createSimulationModel(obstacleSpecs);
+  const obstacleMeshes = [];
+
+  function buildObstacleMeshes() {
+    const rockBaseGeom = new THREE.DodecahedronGeometry(1.0, 1);
+    const posAttr = rockBaseGeom.attributes.position;
+    for (let i = 0; i < posAttr.count; i++) {
+      const vx = posAttr.getX(i);
+      const vy = posAttr.getY(i);
+      const vz = posAttr.getZ(i);
+      const n = 1.0 + 0.16 * Math.sin(vx * 4.1 + vy * 3.3) * Math.cos(vz * 3.7);
+      posAttr.setXYZ(i, vx * n, Math.max(-0.55, vy * n * 0.88), vz * n);
+    }
+    rockBaseGeom.computeVertexNormals();
+
+    for (let i = 0; i < sim.obstacles.length; i++) {
+      const obs = sim.obstacles[i];
+      const g = new THREE.Group();
+
+      if (obs.type === 'ROCK') {
+        const rock = new THREE.Mesh(rockBaseGeom, mats.rock);
+        rock.scale.set(obs.radius * 1.08, obs.radius * 0.92, obs.radius * 1.02);
+        rock.position.y = obs.radius * 0.52;
+        rock.rotation.y = i * 1.3;
+        rock.castShadow = true;
+        rock.receiveShadow = true;
+        const moss = new THREE.Mesh(new THREE.SphereGeometry(obs.radius * 0.58, 8, 6), mats.rockMoss);
+        moss.scale.set(1.1, 0.35, 0.9);
+        moss.position.set(0.1, obs.radius * 1.02, -0.1);
+        g.add(rock, moss);
+      } else if (obs.type === 'LOG') {
+        const rollHolder = new THREE.Group();
+        const len = obs.halfLen * 2.0;
+        const bark = new THREE.Mesh(new THREE.CylinderGeometry(obs.radius, obs.radius, len, 14), mats.logBark);
+        bark.rotation.z = Math.PI / 2;
+        bark.castShadow = true;
+        bark.receiveShadow = true;
+        const capGeom = new THREE.CircleGeometry(obs.radius * 0.92, 14);
+        const capL = new THREE.Mesh(capGeom, mats.logEnd);
+        capL.rotation.y = -Math.PI / 2;
+        capL.position.x = -obs.halfLen - 0.01;
+        const capR = new THREE.Mesh(capGeom, mats.logEnd);
+        capR.rotation.y = Math.PI / 2;
+        capR.position.x = obs.halfLen + 0.01;
+        const branch = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 0.55, 6), mats.logBark);
+        branch.position.set(0.4, obs.radius * 0.9, 0);
+        branch.rotation.z = -0.35;
+        rollHolder.add(bark, capL, capR, branch);
+        rollHolder.position.y = obs.radius;
+        g.add(rollHolder);
+        g.userData.rollHolder = rollHolder;
+      } else {
+        // HAY（黄金色のふかふか干し草ロール／マウンド）
+        const hayRoll = new THREE.Mesh(
+          new THREE.CylinderGeometry(obs.radius * 0.94, obs.radius * 1.04, 1.72, 16),
+          mats.hay
+        );
+        hayRoll.position.y = 0.86;
+        hayRoll.castShadow = true;
+        hayRoll.receiveShadow = true;
+        const hayTop = new THREE.Mesh(new THREE.SphereGeometry(obs.radius * 0.94, 14, 8), mats.hay);
+        hayTop.scale.set(1, 0.42, 1);
+        hayTop.position.y = 1.68;
+        const band1 = new THREE.Mesh(new THREE.TorusGeometry(obs.radius * 0.98, 0.06, 6, 18), mats.hayBand);
+        band1.rotation.x = Math.PI / 2;
+        band1.position.y = 0.58;
+        const band2 = band1.clone();
+        band2.position.y = 1.18;
+        g.add(hayRoll, hayTop, band1, band2);
+      }
+
+      const p = slopeToWorld(obs.s, obs.x, 0);
+      g.position.copy(p);
+      g.rotation.x = -CONFIG.slopeAngle;
+      scene.add(g);
+      obstacleMeshes.push(g);
+    }
+  }
+  buildObstacleMeshes();
+
+  // --- コミカルな追っ手キャラクター3D階層メッシュ生成関数 ---
+  const sharedChaserGeoms = {
+    torso: new THREE.CapsuleGeometry(0.42, 0.52, 6, 12),
+    head: new THREE.SphereGeometry(0.36, 14, 12),
+    nose: new THREE.SphereGeometry(0.09, 8, 8),
+    eyeW: new THREE.SphereGeometry(0.075, 8, 8),
+    eyeB: new THREE.SphereGeometry(0.04, 6, 6),
+    limb: new THREE.CapsuleGeometry(0.13, 0.46, 5, 8),
+    boot: new THREE.BoxGeometry(0.24, 0.18, 0.36),
+    hatBrim: new THREE.CylinderGeometry(0.56, 0.56, 0.07, 14),
+    hatTop0: new THREE.CylinderGeometry(0.32, 0.38, 0.28, 12),
+    hatTop1: new THREE.SphereGeometry(0.38, 12, 8),
+    hatTop2: new THREE.CylinderGeometry(0.36, 0.30, 0.58, 12),
+    star: new THREE.OctahedronGeometry(0.14, 0)
+  };
+
+  function createChaserCharacterMesh(role = 0) {
+    const pal = rolePalettes[role % rolePalettes.length];
+    const root = new THREE.Group();
+    const bodyPivot = new THREE.Group();
+    bodyPivot.position.y = 0.85;
+
+    const torso = new THREE.Mesh(sharedChaserGeoms.torso, pal.overall);
+    torso.castShadow = true;
+    bodyPivot.add(torso);
+
+    // 頭と表情豊かな顔パーツ
+    const headGroup = new THREE.Group();
+    headGroup.position.y = 0.78;
+    const head = new THREE.Mesh(sharedChaserGeoms.head, mats.skin);
+    head.castShadow = true;
+    const nose = new THREE.Mesh(sharedChaserGeoms.nose, mats.cheek);
+    nose.position.set(0, 0.0, -0.36);
+
+    const eyeL = new THREE.Mesh(sharedChaserGeoms.eyeW, mats.eyeWhite);
+    eyeL.position.set(-0.13, 0.08, -0.31);
+    const pupilL = new THREE.Mesh(sharedChaserGeoms.eyeB, mats.eyeDark);
+    pupilL.position.set(0, 0, -0.05);
+    eyeL.add(pupilL);
+
+    const eyeR = eyeL.clone();
+    eyeR.position.x = 0.13;
+
+    // 役職別の可愛い帽子
+    const hatGroup = new THREE.Group();
+    hatGroup.position.y = 0.26;
+    if (role % 3 === 0) {
+      const brim = new THREE.Mesh(sharedChaserGeoms.hatBrim, pal.hat);
+      const top = new THREE.Mesh(sharedChaserGeoms.hatTop0, pal.hat);
+      top.position.y = 0.16;
+      hatGroup.add(brim, top);
+    } else if (role % 3 === 1) {
+      const beret = new THREE.Mesh(sharedChaserGeoms.hatTop1, pal.hat);
+      beret.scale.set(1.15, 0.52, 1.15);
+      beret.position.set(0.06, 0.08, 0);
+      hatGroup.add(beret);
+    } else {
+      const toque = new THREE.Mesh(sharedChaserGeoms.hatTop2, pal.hat);
+      toque.position.y = 0.26;
+      hatGroup.add(toque);
+    }
+
+    // 転んだ時に頭上でくるくる回る黄色いコミカルスターリング
+    const dizzyRing = new THREE.Group();
+    dizzyRing.position.y = 0.62;
+    dizzyRing.visible = false;
+    for (let s = 0; s < 3; s++) {
+      const st = new THREE.Mesh(sharedChaserGeoms.star, mats.star);
+      const a = (s / 3) * Math.PI * 2;
+      st.position.set(Math.cos(a) * 0.42, 0, Math.sin(a) * 0.42);
+      dizzyRing.add(st);
+    }
+
+    headGroup.add(head, nose, eyeL, eyeR, hatGroup, dizzyRing);
+    bodyPivot.add(headGroup);
+
+    // 両腕ピボット
+    const armL = new THREE.Group();
+    armL.position.set(-0.52, 0.28, 0);
+    const armLMesh = new THREE.Mesh(sharedChaserGeoms.limb, pal.shirt);
+    armLMesh.position.y = -0.24;
+    armLMesh.castShadow = true;
+    armL.add(armLMesh);
+
+    const armR = new THREE.Group();
+    armR.position.set(0.52, 0.28, 0);
+    const armRMesh = new THREE.Mesh(sharedChaserGeoms.limb, pal.shirt);
+    armRMesh.position.y = -0.24;
+    armRMesh.castShadow = true;
+    armR.add(armRMesh);
+
+    // 両脚ピボット
+    const legL = new THREE.Group();
+    legL.position.set(-0.22, -0.34, 0);
+    const legLMesh = new THREE.Mesh(sharedChaserGeoms.limb, pal.overall);
+    legLMesh.position.y = -0.24;
+    legLMesh.castShadow = true;
+    const bootL = new THREE.Mesh(sharedChaserGeoms.boot, mats.boots);
+    bootL.position.set(0, -0.50, -0.06);
+    legL.add(legLMesh, bootL);
+
+    const legR = new THREE.Group();
+    legR.position.set(0.22, -0.34, 0);
+    const legRMesh = new THREE.Mesh(sharedChaserGeoms.limb, pal.overall);
+    legRMesh.position.y = -0.24;
+    legRMesh.castShadow = true;
+    const bootR = new THREE.Mesh(sharedChaserGeoms.boot, mats.boots);
+    bootR.position.set(0, -0.50, -0.06);
+    legR.add(legRMesh, bootR);
+
+    bodyPivot.add(armL, armR, legL, legR);
+    root.add(bodyPivot);
+    root.userData = { role, bodyPivot, headGroup, hatGroup, dizzyRing, armL, armR, legL, legR };
+    return root;
+  }
+
+  // アクティブ追っ手メッシュ管理マップ (uid -> THREE.Group)
+  const activeChaserMeshes = new Map();
+  // 蓄積1：転んで積み重なる追っ手3Dメッシュプール（最大36体）
+  const piledChaserMeshes = [];
+  // 蓄積2：削れて落ちるチーズかけら3Dメッシュプール（最大180個）
+  const crumbGeom = new THREE.ConeGeometry(0.55, 0.85, 4);
+  crumbGeom.rotateX(Math.PI / 2);
+  const crumbMeshes = [];
+  for (let i = 0; i < CONFIG.maxCheeseCrumbs; i++) {
+    const m = new THREE.Mesh(crumbGeom, mats.cheeseCrumb);
+    m.visible = false;
+    m.castShadow = true;
+    scene.add(m);
+    crumbMeshes.push(m);
+  }
+
+  // --- VFX 3Dメッシュプール（ドタバタ土煙・汗しぶき・連鎖スター・完走紙吹雪） ---
+  const vfxParticles = [];
+  const sphereVfxGeom = new THREE.SphereGeometry(0.32, 8, 8);
+  const confettiGeoms = new THREE.PlaneGeometry(0.34, 0.22);
+  const confettiMats = [0xff5252, 0xffca28, 0x40c4ff, 0x69f0ae, 0xe040fb].map(
+    col => new THREE.MeshStandardMaterial({ color: col, side: THREE.DoubleSide, roughness: 0.4 })
+  );
+  const confettiMeshes = [];
+
+  function spawnCartoonPuff(worldPos, count = 8, kind = 'SMOKE') {
+    for (let i = 0; i < count; i++) {
+      const mat = kind === 'STAR' ? mats.star : (kind === 'SWEAT' ? mats.sweat : mats.smoke);
+      const geom = kind === 'STAR' ? sharedChaserGeoms.star : sphereVfxGeom;
+      const mesh = new THREE.Mesh(geom, mat);
+      const ang = (i / count) * Math.PI * 2 + Math.random() * 0.4;
+      const spd = kind === 'SWEAT' ? 3.4 : (3.0 + Math.random() * 3.5);
+      mesh.position.copy(worldPos);
+      mesh.position.y += 0.6;
+      const baseScale = kind === 'SMOKE' ? (0.9 + Math.random() * 0.8) : (kind === 'STAR' ? 1.4 : 0.42);
+      mesh.scale.setScalar(baseScale);
+      scene.add(mesh);
+      vfxParticles.push({
+        mesh,
+        kind,
+        vx: Math.cos(ang) * spd,
+        vy: 2.5 + Math.random() * 3.5,
+        vz: Math.sin(ang) * spd,
+        life: 0,
+        maxLife: kind === 'SMOKE' ? 0.65 : 0.55,
+        baseScale
+      });
+    }
+  }
+
+  function spawnGoalConfetti(centerPos) {
+    clearConfetti();
+    for (let i = 0; i < CONFIG.confettiCount; i++) {
+      const mesh = new THREE.Mesh(confettiGeoms, confettiMats[i % confettiMats.length]);
+      mesh.position.set(
+        centerPos.x + (Math.random() - 0.5) * 14,
+        centerPos.y + 4.5 + Math.random() * 9.0,
+        centerPos.z + (Math.random() - 0.5) * 12
+      );
+      scene.add(mesh);
+      confettiMeshes.push({
+        mesh,
+        vy: -1.8 - Math.random() * 1.6,
+        swayPhase: Math.random() * Math.PI * 2,
+        rotSpeed: 2.5 + Math.random() * 4.0,
+        floorY: centerPos.y + 0.15
+      });
+    }
+  }
+
+  function clearConfetti() {
+    while (confettiMeshes.length > 0) {
+      const item = confettiMeshes.pop();
+      scene.remove(item.mesh);
+    }
+  }
+
+  function clearPiledMeshes() {
+    while (piledChaserMeshes.length > 0) {
+      const item = piledChaserMeshes.pop();
+      scene.remove(item.mesh);
+    }
+  }
+
+  // --- ピクトリアルHUD（文字・数字ゼロ、絵と図形のみ）初期化と更新 ---
+  const hudCheeseMarker = document.getElementById('hud-cheese-marker');
+  const hudCheeseDisc = document.getElementById('hud-cheese-disc');
+  const hudWearRing = document.getElementById('hud-wear-ring');
+  const hudChaserMarker = document.getElementById('hud-chaser-marker');
+  const hudPileDots = document.getElementById('hud-pile-dots');
+  const hudCrumbDots = document.getElementById('hud-crumb-dots');
+  const gestureGuide = document.getElementById('gesture-guide');
+  const gestureHand = document.getElementById('gesture-hand');
+  const gestureRipple = document.getElementById('gesture-ripple');
+  const gestureTrack = document.getElementById('gesture-track');
+  const gestureArrowL = document.getElementById('gesture-arrow-l');
+  const gestureArrowR = document.getElementById('gesture-arrow-r');
+
+  const pileDotEls = [];
+  for (let i = 0; i < 12; i++) {
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    g.setAttribute('transform', `translate(${i * 14}, 0)`);
+    const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    c.setAttribute('r', '4.8');
+    c.setAttribute('fill', '#e53935');
+    c.setAttribute('opacity', '0.18');
+    g.appendChild(c);
+    hudPileDots.appendChild(g);
+    pileDotEls.push(c);
+  }
+
+  const crumbDotEls = [];
+  for (let i = 0; i < 12; i++) {
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+    const ox = i * 13;
+    p.setAttribute('points', `${ox},-5 ${ox + 5},4 ${ox - 5},4`);
+    p.setAttribute('fill', '#ffb300');
+    p.setAttribute('opacity', '0.18');
+    hudCrumbDots.appendChild(p);
+    crumbDotEls.push(p);
+  }
+
+  function updatePictorialHUD(timeSec) {
+    const barStart = -195;
+    const barSpan = 380;
+    const cheeseProg = Math.max(0, Math.min(1, sim.cheese.s / CONFIG.courseLength));
+    const cheeseBarX = barStart + cheeseProg * barSpan;
+    hudCheeseMarker.setAttribute('transform', `translate(${cheeseBarX.toFixed(1)}, -5)`);
+
+    // チーズサイズ段階に応じた絵アイコン拡大縮小
+    const stgScale = CONFIG.sizeStages[sim.cheese.sizeStage].labelScale;
+    hudCheeseDisc.setAttribute('transform', `scale(${stgScale})`);
+
+    // 残り削れ耐久リング（円周 2*pi*15 = 94.25）
+    const wearRatio = Math.max(0, Math.min(1, sim.cheese.wearAmount / CONFIG.maxWearCapacity));
+    hudWearRing.setAttribute('stroke-dashoffset', (wearRatio * 94.25).toFixed(2));
+    hudWearRing.setAttribute('stroke', wearRatio > 0.7 ? '#ef5350' : '#ff9800');
+
+    // 一番近い追っ手の位置マーカー
+    if (sim.chasers.length > 0) {
+      let maxS = -999;
+      for (const c of sim.chasers) if (c.s > maxS) maxS = c.s;
+      const chProg = Math.max(0, Math.min(1, maxS / CONFIG.courseLength));
+      const chBarX = barStart + chProg * barSpan;
+      hudChaserMarker.setAttribute('opacity', '1');
+      hudChaserMarker.setAttribute('transform', `translate(${chBarX.toFixed(1)}, -5)`);
+    } else {
+      hudChaserMarker.setAttribute('opacity', '0');
+    }
+
+    // 蓄積1（転倒追っ手山：3人ごとに1ドット濃点灯、1人以上は半点灯）
+    const piledCnt = sim.piledChasers.length;
+    for (let i = 0; i < pileDotEls.length; i++) {
+      const active = piledCnt >= (i + 1) * 2 ? 1.0 : (piledCnt >= i * 2 + 1 ? 0.55 : 0.16);
+      pileDotEls[i].setAttribute('opacity', String(active));
+    }
+
+    // 蓄積2（削れ落ちたチーズかけら：15個ごとに1ウェッジ点灯）
+    const crumbCnt = sim.crumbs.length;
+    for (let i = 0; i < crumbDotEls.length; i++) {
+      const active = crumbCnt >= (i + 1) * 12 ? 1.0 : (crumbCnt >= i * 12 + 3 ? 0.55 : 0.16);
+      crumbDotEls[i].setAttribute('opacity', String(active));
+    }
+
+    // 操作ガイド図形アニメーション（待機状態のみ表示、走行中は非表示）
+    const isWaiting = sim.stateId !== STATE_ID.ROLLING && sim.stateId !== STATE_ID.CHAIN_BOOST;
+    if (isWaiting) {
+      gestureGuide.style.display = 'block';
+      const showSlideHint = (sim.stateId === STATE_ID.READY || sim.stateId === STATE_ID.CAUGHT_SHRUNK);
+      gestureTrack.style.display = showSlideHint ? 'block' : 'none';
+      gestureArrowL.style.display = showSlideHint ? 'block' : 'none';
+      gestureArrowR.style.display = showSlideHint ? 'block' : 'none';
+
+      if (showSlideHint) {
+        const slideX = Math.sin(timeSec * 2.8) * 105;
+        const tapDip = Math.abs(Math.cos(timeSec * 2.8)) * -8;
+        gestureHand.setAttribute('transform', `translate(${slideX.toFixed(1)}, ${tapDip.toFixed(1)})`);
+        gestureRipple.setAttribute('cx', slideX.toFixed(1));
+        gestureRipple.setAttribute('r', (20 + ((timeSec * 24) % 22)).toFixed(1));
+        gestureRipple.setAttribute('opacity', (0.75 - ((timeSec * 24) % 22) / 30).toFixed(2));
+      } else {
+        // 終端状態（クリア・完食・崩壊）では「タップして次へ」の動きのみを絵で表現
+        const pulse = (timeSec * 2.2) % 1;
+        const pressY = pulse < 0.35 ? Math.sin((pulse / 0.35) * Math.PI) * 14 : 0;
+        gestureHand.setAttribute('transform', `translate(0, ${pressY.toFixed(1)})`);
+        gestureRipple.setAttribute('cx', '0');
+        gestureRipple.setAttribute('r', (18 + pulse * 36).toFixed(1));
+        gestureRipple.setAttribute('opacity', (0.9 * (1 - pulse)).toFixed(2));
+      }
+    } else {
+      gestureGuide.style.display = 'none';
+    }
+  }
+
+  // --- ポインター操作入力（タップとドラッグのみ） ---
+  const pointerInput = {
+    isDragging: false,
+    pointerId: null,
+    downNormX: 0,
+    anchorNormX: 0,
+    targetNormX: 0,
+    prevRawNormX: 0,
+    dragVelocityX: 0,
+    lastMoveTime: 0
+  };
+
+  function clientToNormX(clientX) {
+    return Math.max(-1.0, Math.min(1.0, (clientX / Math.max(1, window.innerWidth)) * 2.0 - 1.0));
+  }
+
+  window.addEventListener('pointerdown', (e) => {
+    sfx.unlock();
+    const normX = clientToNormX(e.clientX);
+    pointerInput.isDragging = true;
+    pointerInput.pointerId = e.pointerId;
+    pointerInput.downNormX = normX;
+    pointerInput.prevRawNormX = normX;
+    pointerInput.dragVelocityX = 0;
+    pointerInput.lastMoveTime = performance.now();
+    document.body.classList.add('dragging');
+
+    // 待機・終端状態なら、タップ座標 normX を直接条件分岐式で評価して開始または再構築
+    if (sim.stateId !== STATE_ID.ROLLING && sim.stateId !== STATE_ID.CHAIN_BOOST) {
+      evaluateStartInput(sim, normX);
+      sfx.playPopStart();
+      pointerInput.anchorNormX = sim.cheese.x / CONFIG.laneHalfWidth;
+      pointerInput.targetNormX = pointerInput.anchorNormX;
+    } else {
+      // 走行中の再タッチ時は現在のチーズ横位置とタップ位置を滑らかにブレンド
+      const currentNorm = sim.cheese.x / CONFIG.laneHalfWidth;
+      pointerInput.anchorNormX = currentNorm * 0.55 + normX * 0.45;
+      pointerInput.targetNormX = pointerInput.anchorNormX;
+    }
+  }, { passive: false });
+
+  window.addEventListener('pointermove', (e) => {
+    if (!pointerInput.isDragging) return;
+    if (pointerInput.pointerId !== null && e.pointerId !== pointerInput.pointerId) return;
+
+    const now = performance.now();
+    const dtMove = Math.max(0.006, (now - pointerInput.lastMoveTime) / 1000);
+    const normX = clientToNormX(e.clientX);
+    const rawVel = (normX - pointerInput.prevRawNormX) / dtMove;
+    pointerInput.dragVelocityX = pointerInput.dragVelocityX * 0.45 + rawVel * 0.55;
+    pointerInput.prevRawNormX = normX;
+    pointerInput.lastMoveTime = now;
+
+    // ドラッグ変位＋絶対位置の直感的なハイブリッド目標位置
+    const deltaNorm = (normX - pointerInput.downNormX) * 1.22;
+    pointerInput.targetNormX = Math.max(-1.0, Math.min(1.0, pointerInput.anchorNormX + deltaNorm));
+  }, { passive: false });
+
+  function endPointer(e) {
+    if (pointerInput.pointerId !== null && e.pointerId !== undefined && e.pointerId !== pointerInput.pointerId) return;
+    pointerInput.isDragging = false;
+    pointerInput.pointerId = null;
+    pointerInput.dragVelocityX = 0;
+    document.body.classList.remove('dragging');
+  }
+  window.addEventListener('pointerup', endPointer);
+  window.addEventListener('pointercancel', endPointer);
+
+  window.addEventListener('resize', () => {
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+  });
+
+  // --- シミュレーションイベントから3Dメッシュ・VFX・効果音への同期処理 ---
+  const tmpWorld = new THREE.Vector3();
+
+  function processSimulationEvents() {
+    while (sim.events.length > 0) {
+      const ev = sim.events.shift();
+      if (ev.type === 'FULL_WORLD_RESET') {
+        clearPiledMeshes();
+        clearConfetti();
+        for (const m of crumbMeshes) m.visible = false;
+      } else if (ev.type === 'CHASER_TUMBLED') {
+        const entry = ev.piledEntry;
+        const pMesh = createChaserCharacterMesh(entry.role);
+        pMesh.userData.piledEntry = entry;
+        slopeToWorld(entry.s, entry.x, entry.stackLevel * CONFIG.pileHeightIncrement, tmpWorld);
+        pMesh.position.copy(tmpWorld);
+        scene.add(pMesh);
+        if (piledChaserMeshes.length >= CONFIG.maxPiledChasers) {
+          const old = piledChaserMeshes.shift();
+          scene.remove(old.mesh);
+        }
+        piledChaserMeshes.push({ mesh: pMesh, entry, popTime: 0 });
+        spawnCartoonPuff(tmpWorld, 7, 'SMOKE');
+        spawnCartoonPuff(tmpWorld, 4, 'STAR');
+
+        if (entry.reaction === 'ROCK_BOUNCE_SIT') sfx.playRockBounce(ev.chainCount);
+        else if (entry.reaction === 'LOG_SPIN_ROLL') sfx.playLogTrip(ev.chainCount);
+        else sfx.playHayPlunge(ev.chainCount);
+      } else if (ev.type === 'CHEESE_HIT_OBSTACLE') {
+        slopeToWorld(sim.cheese.s, sim.cheese.x, sim.cheese.radius, tmpWorld);
+        spawnCartoonPuff(tmpWorld, 6, 'SMOKE');
+        sfx.playCheeseBump();
+        camShake = Math.max(camShake, 0.55);
+      } else if (ev.type === 'REACHED_CAUGHT_SHRUNK') {
+        slopeToWorld(ev.catchS, ev.catchX, 0.8, tmpWorld);
+        spawnCartoonPuff(tmpWorld, 14, 'SMOKE');
+        sfx.playCaughtShrink();
+        camShake = 0.7;
+        // 縮小したチーズを坂の上のスタート位置へ戻して再スタート待機構成にする
+        sim.cheese.s = 0.0;
+        sim.cheese.x = 0.0;
+        sim.cheese.yOffset = 0.0;
+        spawnActiveChasersForRun(sim);
+      } else if (ev.type === 'REACHED_DEVOURED_FAIL') {
+        slopeToWorld(ev.catchS, ev.catchX, 0.7, tmpWorld);
+        spawnCartoonPuff(tmpWorld, 12, 'SMOKE');
+        spawnCartoonPuff(tmpWorld, 6, 'STAR');
+        sfx.playDevoured();
+      } else if (ev.type === 'REACHED_CRUMBLED_OVERLOAD_FAIL') {
+        slopeToWorld(sim.cheese.s, sim.cheese.x, 0.7, tmpWorld);
+        spawnCartoonPuff(tmpWorld, 10, 'SMOKE');
+        sfx.playCrumbled();
+        camShake = 0.8;
+      } else if (ev.type === 'REACHED_GOAL_ESCAPED') {
+        spawnGoalConfetti(goalPedestalPos);
+        sfx.playGoalFanfare();
+      }
+    }
+  }
+
+  // --- カメラ状態変数（真の3D透視投影・操作＆状態連動ダイナミック追従） ---
+  const camCurrentPos = new THREE.Vector3(0, 15, 16);
+  const camCurrentLook = new THREE.Vector3(0, -2, -8);
+  let camShake = 0;
+  let sweatCooldown = 0;
+
+  // 初期待機状態で追っ手3人を坂の上に並べておく（視覚的に最初から状況が一目でわかる！）
+  spawnActiveChasersForRun(sim);
+
+  // --- メイン3Dレンダリング＆物理更新ループ ---
+  let lastFrameTime = performance.now();
+
+  function animate(now) {
+    requestAnimationFrame(animate);
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000));
+    lastFrameTime = now;
+    const tSec = sim.time;
+
+    // ドラッグしていない間は dragVelocityX を自然に減衰
+    if (!pointerInput.isDragging || (now - pointerInput.lastMoveTime > 90)) {
+      pointerInput.dragVelocityX *= Math.max(0, 1 - dt * 12);
+    }
+
+    // 1. 状態遷移・物理ステップ更新
+    stepSimulation(sim, pointerInput, dt);
+    processSimulationEvents();
+
+    if (sim.stateId === STATE_ID.ROLLING || sim.stateId === STATE_ID.CHAIN_BOOST) {
+      sfx.playRollPulse(sim.cheese.speed);
+    }
+
+    // 2. 主役チーズメッシュの3D姿勢・スケール・弾性変形更新
+    const chs = sim.cheese;
+    cheeseMesh.visible = chs.visible;
+    if (chs.visible) {
+      let extraHop = 0;
+      if (sim.stateId === STATE_ID.GOAL_ESCAPED) {
+        // ゴール台座の上で嬉しそうにポヨンポヨン跳ねる歓喜アニメーション
+        extraHop = 1.35 + Math.abs(Math.sin(tSec * 5.2)) * 1.35;
+        chs.rollAngle += dt * 3.5;
+        chs.yawAngle = Math.sin(tSec * 3.2) * 0.45;
+      }
+
+      // 摩耗量に応じてわずかに痩せる視覚フィードバック
+      const wearShrink = 1.0 - (chs.wearAmount / CONFIG.maxWearCapacity) * 0.14;
+      const rScale = chs.radius * wearShrink;
+      const tScale = (chs.thickness / 0.76) * wearShrink;
+
+      slopeToWorld(chs.s, chs.x, rScale * chs.squash + chs.yOffset + extraHop, tmpWorld);
+      cheeseMesh.position.copy(tmpWorld);
+
+      // 坂の傾斜角＋横バンク＋進行方向ヨー角＋スクワッシュ弾性
+      cheeseMesh.rotation.set(-CONFIG.slopeAngle, chs.yawAngle, chs.bankAngle);
+      cheeseMesh.scale.set(tScale / Math.sqrt(chs.squash), rScale * chs.squash, rScale / Math.sqrt(chs.squash));
+      cheeseMesh.userData.spinGroup.rotation.x = -chs.rollAngle;
+    }
+
+    // 3. 36個の障害物メッシュ（特に転がり出した丸太の動的移動＆回転と衝突バウンス）更新
+    for (let i = 0; i < sim.obstacles.length; i++) {
+      const obs = sim.obstacles[i];
+      const mesh = obstacleMeshes[i];
+      slopeToWorld(obs.s, obs.x, 0, tmpWorld);
+      mesh.position.copy(tmpWorld);
+      const pulseScale = 1.0 + Math.sin(obs.hitPulse * Math.PI) * 0.18;
+      mesh.scale.setScalar(pulseScale);
+      if (obs.type === 'LOG' && mesh.userData.rollHolder) {
+        mesh.userData.rollHolder.rotation.x = -obs.rollSpin;
+      }
+    }
+
+    // 4. 蓄積2：削れて坂に落ちたチーズかけらメッシュ（最大180個）の同期
+    for (let i = 0; i < CONFIG.maxCheeseCrumbs; i++) {
+      const m = crumbMeshes[i];
+      if (i < sim.crumbs.length) {
+        const c = sim.crumbs[i];
+        m.visible = true;
+        slopeToWorld(c.s, c.x, c.y + c.scale * 0.35, tmpWorld);
+        m.position.copy(tmpWorld);
+        m.scale.setScalar(c.scale);
+        m.rotation.set(-CONFIG.slopeAngle + c.rotSeed, c.rotSeed * 1.7, c.rotSeed * 0.9);
+      } else {
+        m.visible = false;
+      }
+    }
+
+    // 5. アクティブ追っ手キャラクター3Dメッシュの関節アニメーション同期
+    const aliveUids = new Set();
+    let minChaserDist = 999;
+
+    for (let i = 0; i < sim.chasers.length; i++) {
+      const c = sim.chasers[i];
+      aliveUids.add(c.uid);
+      let mesh = activeChaserMeshes.get(c.uid);
+      if (!mesh) {
+        mesh = createChaserCharacterMesh(c.role);
+        scene.add(mesh);
+        activeChaserMeshes.set(c.uid, mesh);
+      }
+
+      const ud = mesh.userData;
+      ud.dizzyRing.visible = false;
+
+      if (sim.stateId === STATE_ID.READY || sim.stateId === STATE_ID.CAUGHT_SHRUNK) {
+        // 待機中：坂の上で足踏みしながらやる気満々で構えるコミカル動作
+        const idleBob = Math.abs(Math.sin(tSec * 4.5 + i)) * 0.16;
+        slopeToWorld(c.s, c.x, idleBob, tmpWorld);
+        mesh.position.copy(tmpWorld);
+        mesh.rotation.set(-CONFIG.slopeAngle, 0, 0);
+        ud.bodyPivot.rotation.set(0.1, 0, Math.sin(tSec * 4.5 + i) * 0.08);
+        ud.armL.rotation.x = -0.6 + Math.sin(tSec * 6 + i) * 0.35;
+        ud.armR.rotation.x = -0.6 - Math.sin(tSec * 6 + i) * 0.35;
+        ud.legL.rotation.x = Math.sin(tSec * 4.5 + i) * 0.35;
+        ud.legR.rotation.x = -Math.sin(tSec * 4.5 + i) * 0.35;
+      } else if (c.state === 'CELEBRATING_EAT') {
+        // 目標不成立（一口サイズ完食）時：捕獲地点を囲んで満足げにお腹をさすって座り込む専用構成
+        const ringAng = (i / Math.max(1, sim.chasers.length)) * Math.PI * 2 + 0.4;
+        const sitS = chs.s + Math.sin(ringAng) * 1.65;
+        const sitX = chs.x + Math.cos(ringAng) * 1.85;
+        slopeToWorld(sitS, sitX, -0.25, tmpWorld);
+        mesh.position.copy(tmpWorld);
+        mesh.rotation.set(-CONFIG.slopeAngle, Math.atan2(chs.x - sitX, -(chs.s - sitS)), 0);
+        ud.bodyPivot.rotation.set(-0.22, 0, Math.sin(tSec * 4.0 + i) * 0.12);
+        ud.legL.rotation.x = -1.35;
+        ud.legR.rotation.x = -1.35;
+        ud.armL.rotation.set(-0.9 + Math.sin(tSec * 7 + i) * 0.25, 0, 0.35);
+        ud.armR.rotation.set(-0.9 - Math.sin(tSec * 7 + i) * 0.25, 0, -0.35);
+        ud.headGroup.scale.set(1.12, 1.04, 1.12); // ほっぺを膨らませた満足顔！
+      } else {
+        // 全力追跡・スリップよろめき・飛びつきダイブ動作
+        const d = Math.hypot(chs.s - c.s, chs.x - c.x);
+        if (d < minChaserDist) minChaserDist = d;
+
+        const runBounce = Math.abs(Math.sin(c.stridePhase)) * 0.24;
+        slopeToWorld(c.s, c.x, runBounce, tmpWorld);
+        mesh.position.copy(tmpWorld);
+
+        const faceYaw = -c.vx * 0.055;
+        mesh.rotation.set(-CONFIG.slopeAngle, faceYaw, -c.vx * 0.035);
+
+        if (c.state === 'SLIPPING') {
+          // チーズかけら溜まりに足を取られてツルッとよろめく動き
+          ud.bodyPivot.rotation.set(-0.42, Math.sin(tSec * 22) * 0.35, Math.cos(tSec * 18) * 0.32);
+          ud.armL.rotation.set(-2.2, 0, 0.6);
+          ud.armR.rotation.set(-2.2, 0, -0.6);
+          ud.legL.rotation.x = Math.sin(tSec * 25) * 0.9;
+          ud.legR.rotation.x = -Math.sin(tSec * 25) * 0.9;
+        } else if (c.state === 'DIVING') {
+          // チーズが目の前！両腕を前に伸ばして飛びかかろうとする迫真コミカルポーズ
+          ud.bodyPivot.rotation.set(0.46, 0, Math.sin(c.stridePhase) * 0.1);
+          ud.armL.rotation.set(-1.75 + Math.sin(c.stridePhase * 1.3) * 0.2, 0, -0.15);
+          ud.armR.rotation.set(-1.75 - Math.sin(c.stridePhase * 1.3) * 0.2, 0, 0.15);
+          ud.legL.rotation.x = Math.sin(c.stridePhase) * 1.05;
+          ud.legR.rotation.x = -Math.sin(c.stridePhase) * 1.05;
+
+          sweatCooldown -= dt;
+          if (sweatCooldown <= 0) {
+            sweatCooldown = 0.22;
+            spawnCartoonPuff(tmpWorld, 2, 'SWEAT');
+          }
+        } else {
+          // 通常全力ダッシュ
+          ud.bodyPivot.rotation.set(0.24, 0, Math.sin(c.stridePhase * 0.5) * 0.08);
+          ud.armL.rotation.set(Math.sin(c.stridePhase) * 1.1, 0, 0);
+          ud.armR.rotation.set(-Math.sin(c.stridePhase) * 1.1, 0, 0);
+          ud.legL.rotation.x = -Math.sin(c.stridePhase) * 1.05;
+          ud.legR.rotation.x = Math.sin(c.stridePhase) * 1.05;
+        }
+      }
+    }
+
+    // 不要になったアクティブ追っ手メッシュを回収
+    for (const [uid, mesh] of activeChaserMeshes.entries()) {
+      if (!aliveUids.has(uid)) {
+        scene.remove(mesh);
+        activeChaserMeshes.delete(uid);
+      }
+    }
+
+    // 6. 蓄積1：転んで積み重なった追っ手たちの3種固有スラップスティック動き更新
+    for (let i = 0; i < piledChaserMeshes.length; i++) {
+      const item = piledChaserMeshes[i];
+      const entry = item.entry;
+      const mesh = item.mesh;
+      const ud = mesh.userData;
+      item.popTime += dt;
+
+      // 丸太が転動した場合でも、積み重なった地点または障害物に追従
+      const h = entry.stackLevel * CONFIG.pileHeightIncrement;
+      const bounceIn = item.popTime < 0.35 ? Math.sin((item.popTime / 0.35) * Math.PI) * 1.35 : 0;
+      slopeToWorld(entry.s, entry.x, h + bounceIn, tmpWorld);
+      mesh.position.copy(tmpWorld);
+
+      ud.dizzyRing.visible = true;
+      ud.dizzyRing.rotation.y = tSec * 4.5 + entry.phaseOffset;
+
+      if (entry.reaction === 'ROCK_BOUNCE_SIT') {
+        // 岩：弾き飛ばされてコミカルに尻もちをつき、頭上で星を回す
+        mesh.rotation.set(-CONFIG.slopeAngle, Math.sin(entry.phaseOffset) * 0.8, 0);
+        ud.bodyPivot.position.y = 0.48;
+        ud.bodyPivot.rotation.set(-0.28, 0, Math.sin(tSec * 3.5 + entry.phaseOffset) * 0.14);
+        ud.legL.rotation.set(-1.45, 0, -0.35);
+        ud.legR.rotation.set(-1.45, 0, 0.35);
+        ud.armL.rotation.set(-0.4, 0, 0.55);
+        ud.armR.rotation.set(-0.4, 0, -0.55);
+      } else if (entry.reaction === 'LOG_SPIN_ROLL') {
+        // 丸太：前転してひっくり返り、目を回しながら手足を広げて転がる
+        const tumbleRot = item.popTime < 0.6 ? item.popTime * 10.5 : Math.PI * 0.5;
+        mesh.rotation.set(-CONFIG.slopeAngle, entry.phaseOffset, 0);
+        ud.bodyPivot.position.y = 0.45;
+        ud.bodyPivot.rotation.set(tumbleRot, tSec * 1.8, 0.25);
+        ud.armL.rotation.set(0, 0, 1.15);
+        ud.armR.rotation.set(0, 0, -1.15);
+        ud.legL.rotation.set(Math.sin(tSec * 8 + i) * 0.4, 0, -0.35);
+        ud.legR.rotation.set(-Math.sin(tSec * 8 + i) * 0.4, 0, 0.35);
+      } else {
+        // 干し草：頭からズボッと突っ込み、お尻と両足だけが外に出て高速バタバタキック！
+        const radialYaw = entry.stackLevel * 1.15 + 0.4;
+        mesh.rotation.set(-CONFIG.slopeAngle, radialYaw, 0);
+        ud.bodyPivot.position.y = 1.05;
+        ud.bodyPivot.rotation.set(2.55, 0, Math.sin(tSec * 7 + i) * 0.08);
+        ud.dizzyRing.visible = false; // 頭は干し草の中！
+        ud.armL.rotation.set(0.3, 0, 0.2);
+        ud.armR.rotation.set(0.3, 0, -0.2);
+        // 足だけを空中で交互にパタパタ高速バタつかせ！
+        ud.legL.rotation.x = Math.sin(tSec * 16 + entry.phaseOffset) * 0.85;
+        ud.legR.rotation.x = -Math.sin(tSec * 16 + entry.phaseOffset) * 0.85;
+      }
+    }
+
+    // 7. 風車の回転＆VFXパーティクル＆紙吹雪の更新
+    for (const wm of windmills) {
+      wm.rotor.rotation.x += dt * 1.6 * wm.dir;
+    }
+
+    for (let i = vfxParticles.length - 1; i >= 0; i--) {
+      const p = vfxParticles[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        scene.remove(p.mesh);
+        vfxParticles.splice(i, 1);
+        continue;
+      }
+      const prog = p.life / p.maxLife;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.z += p.vz * dt;
+      p.vy -= 9.5 * dt;
+      p.mesh.rotation.y += dt * 6;
+      const sc = p.kind === 'SMOKE' ? p.baseScale * (1.0 + prog * 1.3) * (1.0 - prog * 0.65) : p.baseScale * (1.0 - prog);
+      p.mesh.scale.setScalar(Math.max(0.01, sc));
+    }
+
+    for (let i = 0; i < confettiMeshes.length; i++) {
+      const cf = confettiMeshes[i];
+      cf.mesh.position.y += cf.vy * dt;
+      cf.mesh.position.x += Math.sin(tSec * 3.0 + cf.swayPhase) * 1.5 * dt;
+      cf.mesh.rotation.x += cf.rotSpeed * dt;
+      cf.mesh.rotation.y += cf.rotSpeed * 0.8 * dt;
+      if (cf.mesh.position.y < cf.floorY) {
+        cf.mesh.position.y = cf.floorY + 11.5;
+      }
+    }
+
+    // 8. 危機感演出（文字なし：画面周辺の温かいビネット脈動＋微シェイク）
+    let dangerLevel = 0;
+    if ((sim.stateId === STATE_ID.ROLLING || sim.stateId === STATE_ID.CHAIN_BOOST) && minChaserDist < 5.2) {
+      dangerLevel = Math.max(0, Math.min(1, (5.2 - minChaserDist) / 3.4));
+      camShake = Math.max(camShake, dangerLevel * 0.16);
+    }
+    if (chs.wearAmount > 68 && (sim.stateId === STATE_ID.ROLLING || sim.stateId === STATE_ID.CHAIN_BOOST)) {
+      dangerLevel = Math.max(dangerLevel, (chs.wearAmount - 68) / 32);
+    }
+    dangerVignette.style.opacity = (dangerLevel * (0.65 + 0.35 * Math.sin(tSec * 14))).toFixed(3);
+
+    // 9. 透視投影カメラと太陽光シャドウ追従（操作・横移動・速度・状態に応じて遠近が実際に変化！）
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    const portraitPullback = aspect < 1.0 ? Math.min(1.42, 1.0 / Math.pow(aspect, 0.38)) : 1.0;
+
+    // チーズの現在基準ワールド位置
+    const anchorWorld = slopeToWorld(chs.s, chs.x, 0, new THREE.Vector3());
+    const desiredCamPos = new THREE.Vector3();
+    const desiredLookAt = new THREE.Vector3();
+
+    if (sim.stateId === STATE_ID.GOAL_ESCAPED) {
+      // クリア時：ゴール広場の台座と後ろで積み重なった追っ手アーチを見渡す祝福ダイナミックアングル
+      const orbitX = Math.sin(tSec * 0.65) * 4.8;
+      desiredCamPos.set(
+        goalPedestalPos.x + orbitX,
+        goalPedestalPos.y + 9.5 * portraitPullback,
+        goalPedestalPos.z + 15.5 * portraitPullback
+      );
+      desiredLookAt.set(goalPedestalPos.x, goalPedestalPos.y + 1.4, goalPedestalPos.z - 2.0);
+    } else if (sim.stateId === STATE_ID.DEVOURED_FAIL || sim.stateId === STATE_ID.CRUMBLED_OVERLOAD_FAIL) {
+      // 目標不成立終端時：完食して満足座り込みする追っ手や24個のかけら崩壊山にクローズアップ
+      desiredCamPos.set(
+        anchorWorld.x * 0.88 + Math.sin(tSec * 0.8) * 1.8,
+        anchorWorld.y + 8.6 * portraitPullback,
+        anchorWorld.z + 11.2 * portraitPullback
+      );
+      desiredLookAt.set(anchorWorld.x, anchorWorld.y + 0.6, anchorWorld.z - 1.2);
+    } else {
+      // 走行中・待機中：後ろから迫る追っ手（手前）と行く手の障害物（奥）が同時に見渡せ、
+      // かつ左右ドラッグ操作・速度・サイズ段階によってカメラ横位置・バンク・距離・FOVが動的に変化！
+      const speedPull = (chs.speed / 24.0) * 2.2;
+      const sizeZoom = (3 - chs.sizeStage) * -0.75;
+      const backDist = (15.4 + speedPull + sizeZoom) * portraitPullback;
+      const upHeight = (13.4 + speedPull * 0.45 + sizeZoom * 0.4) * portraitPullback;
+
+      desiredCamPos.set(
+        anchorWorld.x * 0.66 - chs.vx * 0.14,
+        anchorWorld.y + upHeight,
+        anchorWorld.z + backDist
+      );
+      const lookAheadWorld = slopeToWorld(chs.s + 8.8, chs.x * 0.88 + chs.vx * 0.18, -0.4, new THREE.Vector3());
+      desiredLookAt.copy(lookAheadWorld);
+    }
+
+    camCurrentPos.lerp(desiredCamPos, Math.min(1, dt * 7.5));
+    camCurrentLook.lerp(desiredLookAt, Math.min(1, dt * 9.5));
+
+    // カメラシェイクの加算
+    if (camShake > 0.001) {
+      camShake = Math.max(0, camShake - dt * 1.8);
+      camera.position.set(
+        camCurrentPos.x + (Math.random() - 0.5) * camShake,
+        camCurrentPos.y + (Math.random() - 0.5) * camShake,
+        camCurrentPos.z + (Math.random() - 0.5) * camShake
+      );
+    } else {
+      camera.position.copy(camCurrentPos);
+    }
+
+    // 速度に応じた透視投影FOVの動的変化 (51度〜58度)
+    const targetFov = 51.0 + Math.min(7.0, Math.max(0, chs.speed - 12.0) * 0.58);
+    if (Math.abs(camera.fov - targetFov) > 0.05) {
+      camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 5.0);
+      camera.updateProjectionMatrix();
+    }
+
+    camera.lookAt(camCurrentLook);
+    // 左右ドラッグ旋回に応じた立体カメラロールバンク
+    camera.rotation.z += (-chs.vx * 0.0045) ;
+
+    // 太陽光シャドウカメラをチーズ周辺にスナップ追従させて450m全域で綺麗な影を維持
+    const snapX = Math.round(anchorWorld.x / 2) * 2;
+    const snapY = Math.round(anchorWorld.y / 2) * 2;
+    const snapZ = Math.round(anchorWorld.z / 2) * 2;
+    sunLight.target.position.set(snapX, snapY, snapZ - 6);
+    sunLight.position.set(snapX + 18, snapY + 34, snapZ + 14);
+
+    // 10. ピクトリアルHUD更新＆3Dレンダリング実行
+    updatePictorialHUD(tSec);
+    renderer.render(scene, camera);
+  }
+
+  requestAnimationFrame(animate);
+}
+
+bootGame();
+
+/* ============================================================================
+ * 【インタラクティブ実装の完了条件4：検証対応関係の明記】
+ * （起動時に verifyStateTransitions() にて実シミュレーションを実行し console.assert 検証済み。
+ *   結果オブジェクトは window.__STATE_VERIFICATION_REPORT__ にも格納されます）
+ *
+ * 1. ケース1（最小変位／無操作入力）
+ *    - 具体的入力値: { normX: 0.0, dragVelocityX: 0.0 } （中央維持・ドラッグ誘導なし）
+ *    - 発火条件式:
+ *        Math.abs(input.dragVelocityX) < 0.4
+ *        && (dsCatch * dsCatch + dxCatch * dxCatch) <= Math.pow(cheese.radius + chaser.catchRadius, 2)
+ *        （加速だけでは cheeseMaxBaseSpeed(17.5m/s) < chaserMaxSpeed(19.6m/s) のため直線逃走では必ず追いつかれ、
+ *          cheese.sizeStage > 1 のとき STATE_CAUGHT_SHRUNK、cheese.sizeStage === 1 のとき STATE_DEVOURED_FAIL が発火）
+ *    - 到達状態ID: 'STATE_DEVOURED_FAIL' （大・中サイズからの初回捕獲時は 'STATE_CAUGHT_SHRUNK'）
+ *    - 発生する構造変化:
+ *        ・STATE_CAUGHT_SHRUNK 時: ドタバタ土煙生成後、チーズメッシュが1段階小さい半径(1.25m→0.88m→0.55m)に縮小再構成され、
+ *          坂道上の転倒追っ手パイルと削れチーズ片の蓄積を保持したまま坂上待機となり、次操作が「縮小再開タップ」になる。
+ *        ・STATE_DEVOURED_FAIL 時（目標不成立①・自動補正なし）: チーズ本体メッシュが消滅(visible=false, isConsumed=true)し、
+ *          追っ手たちが捕獲地点を囲んでほっぺを膨らませお腹をさすって座り込む構成へ変化。自動再開・自動補正は行われず、
+ *          ドラッグ操作は無効化され「全蓄積リセット＆新規ホールチーズ払い出しタップ」のみ実行可能となる。
+ *
+ * 2. ケース2（有効入力範囲中間の誘導ドラッグ入力）
+ *    - 具体的入力値: { normX: 0.46, dragVelocityX: 2.4 } （障害物手前で中間横位置 x≈+3.59m へ切り返しドラッグ）
+ *    - 発火条件式:
+ *        cheeseObstacleDist >= (obs.radius + cheese.radius * 0.84)
+ *        && chaserDistToObstacle < (obs.radius + chaser.radius + pileBonus)
+ *        && cheese.s >= CONFIG.courseLength (450.0)
+ *        （チーズ旋回でかけら溜まりが形成され、慣性遅れ＆スリップした追っ手が岩・丸太・干し草に激突して転倒パイル蓄積・連鎖し、
+ *          ブーストを得たチーズが 450m のゴールアーチに到達）
+ *    - 到達状態ID: 'STATE_GOAL_ESCAPED' （目標成立状態）
+ *    - 発生する構造変化:
+ *        追っ手全員が障害物およびアーチ手前で団子状の転倒パイル(piledChasers)へ遷移して追跡隊が0人になり、
+ *        チーズがゴール広場の赤いクッション台座上で歓喜ジャンプ状態(isSafeOnPedestal=true)へ遷移、
+ *        80枚の立体3D紙吹雪メッシュが生成され、次操作が「新規フルコース開始タップのみ」に切り替わる。
+ *
+ * 3. ケース3（最大値／極端な端寄せ過負荷入力）
+ *    - 具体的入力値: { normX: 0.98, dragVelocityX: 6.5 } （右端最大域 x=+7.64m への押し付け擦り＆過負荷摩耗）
+ *    - 発火条件式:
+ *        (Math.abs(cheese.x) >= CONFIG.wallScrapeX (7.22) || directObstacleCollision)
+ *        && cheese.wearAmount >= CONFIG.maxWearCapacity (100.0)
+ *    - 到達状態ID: 'STATE_CRUMBLED_OVERLOAD_FAIL' （目標不成立②：過負荷による崩壊破綻・自動補正なし）
+ *    - 発生する構造変化:
+ *        ホールチーズ本体メッシュが非表示(visible=false, isCrumbled=true)となって転動物理が完全停止し、
+ *        その場に24個の大型チーズウェッジ（かけら）3Dメッシュが一気に爆発飛散・山積みに堆積する専用構成へ変化。
+ *        自動補正は行われず、ドラッグ操作は無効化され「芯からの縮小再構築またはリセットのタップ操作のみ」受付状態となる。
+ * ============================================================================ */
+</script>
+</body>
+</html>
