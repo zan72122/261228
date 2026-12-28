@@ -1,0 +1,2455 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>&#8203;</title>
+<style>
+  * {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #dff3ff;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+  }
+  canvas:active {
+    cursor: grabbing;
+  }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"
+        onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js';document.head.appendChild(s);"></script>
+</head>
+<body>
+<script>
+(function() {
+  'use strict';
+
+  /* ============================================================================
+   * 1. 物量・段階・連鎖・蓄積・状態遷移閾値の数値仕様 (GAME_SPEC)
+   *    ※画面上には文字・数字を一切表示せず、すべて実在3Dメッシュと動きで表現する
+   * ============================================================================ */
+  const GAME_SPEC = Object.freeze({
+    stages: [
+      {
+        stageId: 1,
+        platesPerStage: 3,       // 第1段階：モーニング小皿 3枚
+        plateRadius: 1.15,       // 皿半径 1.15m
+        rimDepth: 0.14,
+        bodyColor: '#f8fcff',
+        rimAccentColor: '#38bdf8',
+        rimDoubleLine: false,
+        innerDirtCount: 10,      // 内側〜中腹の一般汚れ 10個
+        innerDirtRadius: 0.115,
+        innerDirtHP: 0.48,
+        rimDirtCount: 3,         // フチの頑固な汚れ 3個
+        rimDirtRadius: 0.185,
+        rimDirtHP: 1.10
+      },
+      {
+        stageId: 2,
+        platesPerStage: 3,       // 第2段階：ビストロ中皿 3枚
+        plateRadius: 1.46,       // 皿半径 1.46m
+        rimDepth: 0.18,
+        bodyColor: '#fffdf5',
+        rimAccentColor: '#fb7185',
+        rimDoubleLine: true,
+        innerDirtCount: 16,      // 内側〜中腹の一般汚れ 16個
+        innerDirtRadius: 0.125,
+        innerDirtHP: 0.60,
+        rimDirtCount: 5,         // フチの頑固な汚れ 5個
+        rimDirtRadius: 0.21,
+        rimDirtHP: 1.38
+      },
+      {
+        stageId: 3,
+        platesPerStage: 3,       // 第3段階：ロイヤルパーティー大皿 3枚
+        plateRadius: 1.78,       // 皿半径 1.78m
+        rimDepth: 0.22,
+        bodyColor: '#ffffff',
+        rimAccentColor: '#f59e0b',
+        rimDoubleLine: true,
+        innerDirtCount: 24,      // 内側〜中腹の一般汚れ 24個
+        innerDirtRadius: 0.135,
+        innerDirtHP: 0.72,
+        rimDirtCount: 7,         // フチの頑固な汚れ 7個
+        rimDirtRadius: 0.24,
+        rimDirtHP: 1.65
+      }
+    ],
+    // 状態遷移を分岐させる回転角速度（rad/s）の閾値設定（全域単一吸収の禁止）
+    minWashAngularSpeed: 1.8,    // |ω| < 1.8 での洗浄接触・微弱フリック -> STATE_DRY_STALL（空振り粘着ロック）
+    wobbleWarnSpeed: 13.8,       // 13.8 < |ω| <= 18.5 -> 歳差ウォブル警告域
+    maxSafeAngularSpeed: 18.5,   // |ω| > 18.5 -> STATE_SPINOUT_OVERLOAD（過負荷スピンアウト脱線）
+
+    // 連鎖（Chain）仕様
+    chainTimeWindowSec: 0.65,    // 0.65秒以内の連続汚れ洗浄で連鎖加算
+    maxChainCount: 12,           // 最大12連鎖ブースト（泡発生数2->8個、洗浄半径最大1.35倍、削り力最大1.35倍）
+
+    // 蓄積（Accumulation）仕様：2種類の蓄積（皿の山 + 流れて溜まる泡だまり）
+    maxStackedPlates: 18,        // 水切りラックに実在メッシュとして積まれる皿最大18枚（全3段階達成で9枚）
+    stackPitchY: 0.125,          // 皿1枚ごとの積層ピッチ高さ 0.125m
+    foamUnitsInner: 2,           // 一般汚れ1個洗浄ごとの基本蓄積泡ユニット
+    foamUnitsRim: 5,             // 頑固汚れ1個洗浄ごとの基本蓄積泡ユニット
+    foamBoostThreshold: 30,      // シンク泡だまり30ユニット蓄積でスポンジ超泡ブースト遷移が発火
+    foamBoostDurationSec: 9.0,   // 超泡ブースト持続時間 9.0秒
+    maxBasinFoamBubbles: 150,    // シンク底に常駐蓄積する実在3D泡スフィア最大150個
+    basinMinLevelY: -0.80,
+    basinMaxLevelY: -0.26,
+
+    // 救出・復帰操作に必要な回数・ペナルティ物量
+    unstuckTapRequired: 3,       // STATE_DRY_STALL からの引き剥がし必要タップ回数 3回
+    derailPenaltyDirtCount: 3    // STATE_SPINOUT_OVERLOAD から台座へ戻した際に再付着する飛沫汚れ 3個
+  });
+
+  // 排他的到達状態IDを含むシステム状態定数
+  const STATES = Object.freeze({
+    READY: 'STATE_READY',
+    ACTIVE_SCRUB: 'STATE_ACTIVE_SCRUB',
+    DRY_STALL: 'STATE_DRY_STALL',               // 目標不成立①：回転不足による空振り・スポンジ粘着ロック
+    SPARKLE_CLEAR: 'STATE_SPARKLE_CLEAR',       // 目標成立：全汚れ洗浄完了・ピカピカ鏡面状態
+    SPINOUT_OVERLOAD: 'STATE_SPINOUT_OVERLOAD'  // 目標不成立②：過負荷回転によるスピンアウト脱線転覆
+  });
+
+  /* ============================================================================
+   * 2. 純粋状態遷移・相互作用評価エンジン
+   *    （ゲーム本編および完了条件4の検証関数が共通で使用するコア判定系）
+   * ============================================================================ */
+  function createLogicalPlateState(stageSpec) {
+    const dirts = [];
+    const R = stageSpec.plateRadius;
+    for (let i = 0; i < stageSpec.innerDirtCount; i++) {
+      const ringRatio = (i % 2 === 0) ? 0.28 : 0.52;
+      const jitterR = ((i * 37) % 11 - 5) * 0.012;
+      const r = R * Math.max(0.18, Math.min(0.62, ringRatio + jitterR));
+      const angle = (i / stageSpec.innerDirtCount) * Math.PI * 2 + (i % 2) * 0.25;
+      dirts.push({
+        id: 'inner_' + i,
+        type: 'INNER',
+        r: r,
+        angle: angle,
+        hp: stageSpec.innerDirtHP,
+        maxHp: stageSpec.innerDirtHP,
+        radius: stageSpec.innerDirtRadius,
+        cleaned: false,
+        colorIndex: i % 3
+      });
+    }
+    for (let j = 0; j < stageSpec.rimDirtCount; j++) {
+      const r = R * 0.855;
+      const angle = (j / stageSpec.rimDirtCount) * Math.PI * 2 + 0.42;
+      dirts.push({
+        id: 'rim_' + j,
+        type: 'RIM',
+        r: r,
+        angle: angle,
+        hp: stageSpec.rimDirtHP,
+        maxHp: stageSpec.rimDirtHP,
+        radius: stageSpec.rimDirtRadius,
+        cleaned: false,
+        colorIndex: 3
+      });
+    }
+    return {
+      statusId: STATES.READY,
+      stageId: stageSpec.stageId,
+      plateRadius: R,
+      rotationY: 0,
+      angularVelocity: 0,
+      onSpindle: true,
+      isJammed: false,
+      isClean: false,
+      isDerailed: false,
+      wetLubricationSec: 0,
+      unstuckProgress: 0,
+      spongeMode: 'FIXED',        // 'FIXED' | 'DRAGGING' | 'STUCK' | 'RETRACTED' | 'DISABLED'
+      spongeLocalR: R * 0.42,
+      spongeWorldAngle: -0.55,
+      spongeBoostSec: 0,
+      dryContactAccumSec: 0,
+      chainCount: 0,
+      chainTimerSec: 0,
+      foamBasinUnits: 0,
+      stackedDishCount: 0,
+      allowedActions: ['FLICK_PLATE', 'DRAG_SPONGE', 'TAP_SPONGE', 'ORBIT_CAMERA'],
+      visualFlags: {
+        stickyStrandsVisible: false,
+        sparkleHaloVisible: false,
+        dizzyStarsVisible: false,
+        foamBoostAuraVisible: false,
+        wobbleWarningVisible: false
+      },
+      dirts: dirts
+    };
+  }
+
+  function syncAllowedActionsAndFlags(st) {
+    st.visualFlags.stickyStrandsVisible = (st.statusId === STATES.DRY_STALL);
+    st.visualFlags.sparkleHaloVisible = (st.statusId === STATES.SPARKLE_CLEAR);
+    st.visualFlags.dizzyStarsVisible = (st.statusId === STATES.SPINOUT_OVERLOAD);
+    st.visualFlags.foamBoostAuraVisible = (st.spongeBoostSec > 0 && st.statusId === STATES.ACTIVE_SCRUB);
+    st.visualFlags.wobbleWarningVisible = (
+      st.statusId === STATES.ACTIVE_SCRUB &&
+      Math.abs(st.angularVelocity) > GAME_SPEC.wobbleWarnSpeed
+    );
+
+    if (st.statusId === STATES.DRY_STALL) {
+      st.allowedActions = ['TAP_UNSTUCK_SPONGE', 'ORBIT_CAMERA'];
+    } else if (st.statusId === STATES.SPARKLE_CLEAR) {
+      st.allowedActions = ['TAP_STACK_CLEAN_PLATE', 'ORBIT_CAMERA'];
+    } else if (st.statusId === STATES.SPINOUT_OVERLOAD) {
+      st.allowedActions = ['RESET_DERAILED_PLATE_TO_SPINDLE', 'ORBIT_CAMERA'];
+    } else {
+      st.allowedActions = ['FLICK_PLATE', 'DRAG_SPONGE', 'TAP_SPONGE', 'ORBIT_CAMERA'];
+    }
+  }
+
+  // フリック入力による皿への角速度インパルス適用と即時条件分岐評価
+  function applyPlateFlickInput(st, angularImpulse) {
+    if (st.statusId !== STATES.READY && st.statusId !== STATES.ACTIVE_SCRUB) {
+      return { accepted: false, events: [] };
+    }
+    const events = [];
+    st.angularVelocity += angularImpulse;
+    const speed = Math.abs(st.angularVelocity);
+
+    // 条件分岐1：過負荷閾値超過 (|ω| > 18.5 rad/s) -> STATE_SPINOUT_OVERLOAD（自動補正なし）
+    if (speed > GAME_SPEC.maxSafeAngularSpeed) {
+      st.statusId = STATES.SPINOUT_OVERLOAD;
+      st.onSpindle = false;
+      st.isDerailed = true;
+      st.isJammed = false;
+      st.spongeMode = 'DISABLED';
+      st.chainCount = 0;
+      st.chainTimerSec = 0;
+      syncAllowedActionsAndFlags(st);
+      events.push({ type: 'TRANSITION_SPINOUT_OVERLOAD', speed: speed });
+      return { accepted: true, events: events };
+    }
+
+    // 条件分岐2：潤滑のない停止/極低速状態で微弱フリック (0.02 < |ω| < 1.8 rad/s) -> STATE_DRY_STALL
+    const hasRemainingInner = st.dirts.some(function(d) { return !d.cleaned && d.type === 'INNER'; });
+    if (speed > 0.02 && speed < GAME_SPEC.minWashAngularSpeed && st.wetLubricationSec <= 0.05 && hasRemainingInner) {
+      st.statusId = STATES.DRY_STALL;
+      st.angularVelocity = 0;
+      st.isJammed = true;
+      st.unstuckProgress = 0;
+      st.spongeMode = 'STUCK';
+      st.chainCount = 0;
+      syncAllowedActionsAndFlags(st);
+      events.push({ type: 'TRANSITION_DRY_STALL', speed: speed });
+      return { accepted: true, events: events };
+    }
+
+    // 条件分岐3：適正回転域 (1.8 <= |ω| <= 18.5 rad/s) -> STATE_ACTIVE_SCRUB
+    if (speed >= GAME_SPEC.minWashAngularSpeed) {
+      st.statusId = STATES.ACTIVE_SCRUB;
+      st.wetLubricationSec = 1.6;
+      syncAllowedActionsAndFlags(st);
+      events.push({ type: 'SPIN_ACCELERATED', speed: speed });
+    }
+    return { accepted: true, events: events };
+  }
+
+  // フレームごとの物理・洗浄・要素間状態伝播ステップ
+  function stepCoreSimulation(st, dt) {
+    const events = [];
+    if (
+      st.statusId === STATES.DRY_STALL ||
+      st.statusId === STATES.SPARKLE_CLEAR ||
+      st.statusId === STATES.SPINOUT_OVERLOAD
+    ) {
+      syncAllowedActionsAndFlags(st);
+      return events;
+    }
+
+    // 連鎖タイマーと超泡ブースト・潤滑タイマー更新
+    if (st.chainTimerSec > 0) {
+      st.chainTimerSec -= dt;
+      if (st.chainTimerSec <= 0) {
+        st.chainCount = 0;
+      }
+    }
+    if (st.spongeBoostSec > 0) {
+      st.spongeBoostSec = Math.max(0, st.spongeBoostSec - dt);
+    }
+    if (st.wetLubricationSec > 0 && Math.abs(st.angularVelocity) < GAME_SPEC.minWashAngularSpeed) {
+      st.wetLubricationSec = Math.max(0, st.wetLubricationSec - dt);
+    }
+
+    const speed = Math.abs(st.angularVelocity);
+
+    // 過負荷チェック（連続ドラッグ加速時にも直接評価）
+    if (speed > GAME_SPEC.maxSafeAngularSpeed) {
+      st.statusId = STATES.SPINOUT_OVERLOAD;
+      st.onSpindle = false;
+      st.isDerailed = true;
+      st.spongeMode = 'DISABLED';
+      st.chainCount = 0;
+      syncAllowedActionsAndFlags(st);
+      events.push({ type: 'TRANSITION_SPINOUT_OVERLOAD', speed: speed });
+      return events;
+    }
+
+    // 皿の角度更新
+    st.rotationY += st.angularVelocity * dt;
+
+    // 定位置モード時はスポンジが内側〜中腹の定位置へ滑らかに戻る
+    if (st.spongeMode === 'FIXED') {
+      const targetR = st.plateRadius * 0.42;
+      st.spongeLocalR += (targetR - st.spongeLocalR) * Math.min(1, dt * 10);
+      const targetAngle = -0.55;
+      let diffA = targetAngle - st.spongeWorldAngle;
+      while (diffA > Math.PI) diffA -= Math.PI * 2;
+      while (diffA < -Math.PI) diffA += Math.PI * 2;
+      st.spongeWorldAngle += diffA * Math.min(1, dt * 10);
+
+      // 状態伝播ルール（泡だまり要素B -> スポンジ要素Cの別状態遷移）：
+      // 蓄積泡が閾値(30)以上あり、スポンジが定位置にあるとき自動で泡を吸い上げ超泡ブーストへ遷移
+      if (st.foamBasinUnits >= GAME_SPEC.foamBoostThreshold && st.spongeBoostSec <= 0) {
+        st.foamBasinUnits -= GAME_SPEC.foamBoostThreshold;
+        st.spongeBoostSec = GAME_SPEC.foamBoostDurationSec;
+        events.push({ type: 'PROPAGATION_FOAM_BOOST_ACTIVATED', remainingFoam: st.foamBasinUnits });
+      }
+    }
+
+    // スポンジのワールド平面位置
+    const sx = Math.cos(st.spongeWorldAngle) * st.spongeLocalR;
+    const sz = Math.sin(st.spongeWorldAngle) * st.spongeLocalR;
+
+    const isBoosted = st.spongeBoostSec > 0;
+    const chainRatio = Math.min(1, st.chainCount / GAME_SPEC.maxChainCount);
+    // 固定スポンジ時は内側〜中腹の帯域をカバー、ドラッグ時は狙い洗い半径
+    const baseReach = (st.spongeMode === 'FIXED') ? (st.plateRadius * 0.24) : 0.25;
+    const effectiveReach = baseReach * (1 + chainRatio * 0.30) * (isBoosted ? 1.35 : 1.0);
+
+    let scrubbingFriction = 0;
+    let touchingDirtyWithoutSpin = false;
+
+    for (let i = 0; i < st.dirts.length; i++) {
+      const d = st.dirts[i];
+      if (d.cleaned) continue;
+
+      // フチの頑固汚れは、固定スポンジ状態（FIXED）では物理的に届かない設計を保証
+      if (d.type === 'RIM' && st.spongeMode === 'FIXED') {
+        continue;
+      }
+
+      // Three.js の右手系Y軸回転 (rotation.y = st.rotationY) 後の正確なワールド方位角
+      const worldAngle = d.angle - st.rotationY;
+      const wx = Math.cos(worldAngle) * d.r;
+      const wz = Math.sin(worldAngle) * d.r;
+      const dx = wx - sx;
+      const dz = wz - sz;
+      const dist = Math.sqrt(dx * dx + dz * dz);
+
+      if (dist <= effectiveReach + d.radius) {
+        if (speed < GAME_SPEC.minWashAngularSpeed) {
+          // 回転不足でスポンジをドラッグ接触させた場合 -> 粘着ロック蓄積
+          if (st.spongeMode === 'DRAGGING' && st.wetLubricationSec <= 0.15) {
+            touchingDirtyWithoutSpin = true;
+          }
+        } else {
+          // 回転そのものが洗浄パワーになる（角速度に比例した削り量）
+          st.wetLubricationSec = 1.4;
+          const powerScale = (speed / 9.5) * (isBoosted ? 2.05 : 1.0) * (1 + chainRatio * 0.35);
+          const damage = powerScale * dt * (d.type === 'RIM' ? 1.45 : 1.55);
+          d.hp -= damage;
+          scrubbingFriction += (d.type === 'RIM' ? 1.32 : 0.44) * (isBoosted ? 0.50 : 1.0);
+
+          events.push({
+            type: 'SCRUB_HIT',
+            dirtId: d.id,
+            dirtType: d.type,
+            x: wx,
+            z: wz,
+            speed: speed,
+            boosted: isBoosted
+          });
+
+          if (d.hp <= 0) {
+            d.hp = 0;
+            d.cleaned = true;
+            // 連鎖（Chain）更新
+            if (st.chainTimerSec > 0) {
+              st.chainCount = Math.min(GAME_SPEC.maxChainCount, st.chainCount + 1);
+            } else {
+              st.chainCount = 1;
+            }
+            st.chainTimerSec = GAME_SPEC.chainTimeWindowSec;
+
+            // 状態伝播ルール（皿回転＆汚れ剥離 -> 流れて溜まる泡だまり蓄積の増加）
+            const chainBonusFoam = Math.floor(st.chainCount * 0.5);
+            const gainedFoam = (d.type === 'RIM' ? GAME_SPEC.foamUnitsRim : GAME_SPEC.foamUnitsInner) + chainBonusFoam;
+            st.foamBasinUnits += gainedFoam;
+
+            events.push({
+              type: 'DIRT_CLEANED',
+              dirtId: d.id,
+              dirtType: d.type,
+              x: wx,
+              z: wz,
+              chainCount: st.chainCount,
+              gainedFoam: gainedFoam
+            });
+          }
+        }
+      }
+    }
+
+    // 回転不足でのスポンジこすり -> STATE_DRY_STALL（目標不成立①：空振り粘着ロック）
+    if (touchingDirtyWithoutSpin) {
+      st.dryContactAccumSec += dt;
+      if (st.dryContactAccumSec >= 0.14) {
+        st.statusId = STATES.DRY_STALL;
+        st.angularVelocity = 0;
+        st.isJammed = true;
+        st.unstuckProgress = 0;
+        st.spongeMode = 'STUCK';
+        st.chainCount = 0;
+        syncAllowedActionsAndFlags(st);
+        events.push({ type: 'TRANSITION_DRY_STALL', speed: speed });
+        return events;
+      }
+    } else {
+      st.dryContactAccumSec = Math.max(0, st.dryContactAccumSec - dt * 2);
+    }
+
+    // 摩擦による自然な回転減衰（汚れを削るほど回転エネルギーが消費される）
+    const baseDamping = isBoosted ? 0.30 : 0.44;
+    const totalDamping = baseDamping + scrubbingFriction * 0.42;
+    if (speed > 0) {
+      const sign = st.angularVelocity >= 0 ? 1 : -1;
+      const nextSpeed = Math.max(0, speed - totalDamping * dt - speed * 0.135 * dt);
+      st.angularVelocity = sign * nextSpeed;
+    }
+
+    // 全汚れ洗浄完了判定 -> STATE_SPARKLE_CLEAR（目標成立状態）
+    const remainingCount = st.dirts.reduce(function(acc, d) { return acc + (d.cleaned ? 0 : 1); }, 0);
+    if (remainingCount === 0) {
+      st.statusId = STATES.SPARKLE_CLEAR;
+      st.isClean = true;
+      st.spongeMode = 'RETRACTED';
+      st.angularVelocity = Math.sign(st.angularVelocity || 1) * 2.2;
+      syncAllowedActionsAndFlags(st);
+      events.push({ type: 'TRANSITION_SPARKLE_CLEAR' });
+      return events;
+    }
+
+    syncAllowedActionsAndFlags(st);
+    return events;
+  }
+
+  // 専用リカバリー操作①：STATE_DRY_STALL からのスポンジ引き剥がしタップ
+  function applyUnstuckTapAction(st) {
+    if (st.statusId !== STATES.DRY_STALL) return false;
+    st.unstuckProgress += 1;
+    if (st.unstuckProgress >= GAME_SPEC.unstuckTapRequired) {
+      st.statusId = STATES.READY;
+      st.isJammed = false;
+      st.unstuckProgress = 0;
+      st.dryContactAccumSec = 0;
+      st.spongeMode = 'FIXED';
+      st.spongeLocalR = st.plateRadius * 0.42;
+      syncAllowedActionsAndFlags(st);
+      return 'UNSTUCK_COMPLETE';
+    }
+    return 'UNSTUCK_STEP';
+  }
+
+  // 専用リカバリー操作②：STATE_SPINOUT_OVERLOAD からの皿台座再セット
+  function applyResetDerailedPlateAction(st) {
+    if (st.statusId !== STATES.SPINOUT_OVERLOAD) return false;
+    st.statusId = STATES.READY;
+    st.onSpindle = true;
+    st.isDerailed = false;
+    st.angularVelocity = 0;
+    st.spongeMode = 'FIXED';
+    st.spongeLocalR = st.plateRadius * 0.42;
+
+    // 脱線転覆で飛沫汚れが再付着（自動補正ではなくペナルティを伴う手動再セット）
+    let revived = 0;
+    for (let i = 0; i < st.dirts.length && revived < GAME_SPEC.derailPenaltyDirtCount; i++) {
+      if (st.dirts[i].cleaned) {
+        st.dirts[i].cleaned = false;
+        st.dirts[i].hp = st.dirts[i].maxHp * 0.75;
+        revived++;
+      }
+    }
+    syncAllowedActionsAndFlags(st);
+    return true;
+  }
+
+  /* ============================================================================
+   * 3. 完了条件4 検証用アサーション関数（具体的3入力による3排他状態への分岐検証）
+   * ============================================================================ */
+  function verifyCompletionCriteria() {
+    const stage1 = GAME_SPEC.stages[0];
+
+    // ケース1：最小域・微弱フリック入力 (angularImpulse = 0.85 rad/s < 1.8)
+    const s1 = createLogicalPlateState(stage1);
+    applyPlateFlickInput(s1, 0.85);
+    const case1Result = {
+      input: { angularImpulse: 0.85, spongeDragRadius: s1.spongeLocalR },
+      conditionExpr: '0.02 < Math.abs(angularVelocity) < 1.8 && wetLubricationSec <= 0.05 && hasRemainingInner',
+      reachedStateId: s1.statusId,
+      structuralChange: {
+        stickyStrandsVisible: s1.visualFlags.stickyStrandsVisible,
+        isJammed: s1.isJammed,
+        spongeMode: s1.spongeMode,
+        allowedActions: s1.allowedActions.slice()
+      }
+    };
+
+    // ケース2：適正範囲中央の回転入力 (angularImpulse = 10.5 rad/s, 1.8 <= ω <= 18.5) + 単指サイクル（受け洗い -> 回転補充 -> 狙い洗い）
+    const s2 = createLogicalPlateState(stage1);
+    applyPlateFlickInput(s2, 10.5);
+    for (let step = 0; step < 320 && s2.statusId !== STATES.SPARKLE_CLEAR; step++) {
+      const anyInnerLeft = s2.dirts.some(function(d) { return !d.cleaned && d.type === 'INNER'; });
+      if (anyInnerLeft) {
+        s2.spongeMode = 'FIXED';
+        if (Math.abs(s2.angularVelocity) < 8.5) {
+          applyPlateFlickInput(s2, 5.0);
+        }
+      } else {
+        // 単指制約の再現：回転が落ちたら一度スポンジを離して皿をはじき、高速回転中にフチへドラッグ
+        if (Math.abs(s2.angularVelocity) < 5.5) {
+          s2.spongeMode = 'FIXED';
+          applyPlateFlickInput(s2, 8.5);
+        } else {
+          s2.spongeMode = 'DRAGGING';
+          s2.spongeLocalR = s2.plateRadius * 0.855;
+        }
+      }
+      stepCoreSimulation(s2, 0.05);
+    }
+    const case2Result = {
+      input: { angularImpulse: 10.5, spongeDragRadius: [stage1.plateRadius * 0.42, stage1.plateRadius * 0.855] },
+      conditionExpr: '1.8 <= Math.abs(angularVelocity) <= 18.5 && remainingDirtCount === 0',
+      reachedStateId: s2.statusId,
+      structuralChange: {
+        sparkleHaloVisible: s2.visualFlags.sparkleHaloVisible,
+        isClean: s2.isClean,
+        spongeMode: s2.spongeMode,
+        allowedActions: s2.allowedActions.slice()
+      }
+    };
+
+    // ケース3：最大値・過負荷フリック入力 (angularImpulse = 21.5 rad/s > 18.5)
+    const s3 = createLogicalPlateState(stage1);
+    applyPlateFlickInput(s3, 21.5);
+    const case3Result = {
+      input: { angularImpulse: 21.5, spongeDragRadius: s3.spongeLocalR },
+      conditionExpr: 'Math.abs(angularVelocity) > 18.5',
+      reachedStateId: s3.statusId,
+      structuralChange: {
+        dizzyStarsVisible: s3.visualFlags.dizzyStarsVisible,
+        onSpindle: s3.onSpindle,
+        spongeMode: s3.spongeMode,
+        allowedActions: s3.allowedActions.slice()
+      }
+    };
+
+    console.assert(case1Result.reachedStateId === STATES.DRY_STALL, 'Case 1 must reach STATE_DRY_STALL');
+    console.assert(case2Result.reachedStateId === STATES.SPARKLE_CLEAR, 'Case 2 must reach STATE_SPARKLE_CLEAR');
+    console.assert(case3Result.reachedStateId === STATES.SPINOUT_OVERLOAD, 'Case 3 must reach STATE_SPINOUT_OVERLOAD');
+    console.assert(
+      case1Result.reachedStateId !== case2Result.reachedStateId &&
+      case2Result.reachedStateId !== case3Result.reachedStateId &&
+      case1Result.reachedStateId !== case3Result.reachedStateId,
+      'All 3 reached states must be mutually exclusive'
+    );
+
+    return [case1Result, case2Result, case3Result];
+  }
+
+  window.__verifySpinDishCompletionCriteria = verifyCompletionCriteria;
+
+  /* ============================================================================
+   * 4. Web Audio API プロシージャル効果音シンセサイザー（外部音源不要・コミカル音）
+   * ============================================================================ */
+  const SoundFX = (function() {
+    let ctx = null;
+    let lastScrubTime = 0;
+
+    function unlock() {
+      if (!ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) ctx = new AC();
+      }
+      if (ctx && ctx.state === 'suspended') {
+        ctx.resume();
+      }
+    }
+
+    function playTone(freqStart, freqEnd, duration, type, gainVal, delaySec) {
+      if (!ctx) return;
+      const t0 = ctx.currentTime + (delaySec || 0);
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type || 'sine';
+      osc.frequency.setValueAtTime(freqStart, t0);
+      if (freqEnd !== freqStart) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), t0 + duration);
+      }
+      gain.gain.setValueAtTime(gainVal, t0);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + duration + 0.02);
+    }
+
+    return {
+      unlock: unlock,
+      flick: function(speed) {
+        const base = Math.min(720, 200 + Math.abs(speed) * 24);
+        playTone(base * 0.7, base * 1.25, 0.14, 'triangle', 0.09, 0);
+      },
+      scrubTick: function(speed, isRim) {
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        if (now - lastScrubTime < 0.055) return;
+        lastScrubTime = now;
+        const pitch = (isRim ? 320 : 520) + Math.min(400, speed * 18);
+        playTone(pitch, pitch * 1.18, 0.045, isRim ? 'sawtooth' : 'sine', isRim ? 0.04 : 0.035, 0);
+      },
+      bubblePop: function(chainCount, isRim) {
+        const scaleNotes = [523.25, 587.33, 659.25, 698.46, 783.99, 880.0, 987.77, 1046.5, 1174.66, 1318.5];
+        const note = scaleNotes[Math.min(scaleNotes.length - 1, Math.max(0, chainCount - 1))];
+        if (isRim) {
+          playTone(260, 740, 0.13, 'triangle', 0.16, 0);
+          playTone(note, note * 1.5, 0.16, 'sine', 0.14, 0.04);
+        } else {
+          playTone(note * 0.75, note * 1.35, 0.11, 'sine', 0.12, 0);
+        }
+      },
+      foamBoost: function() {
+        const notes = [523.25, 659.25, 783.99, 1046.5];
+        for (let i = 0; i < notes.length; i++) {
+          playTone(notes[i], notes[i] * 1.06, 0.24, 'sine', 0.11, i * 0.055);
+        }
+      },
+      dryStall: function() {
+        playTone(240, 115, 0.24, 'sawtooth', 0.11, 0);
+        playTone(150, 95, 0.22, 'triangle', 0.11, 0.12);
+      },
+      unstuckPop: function(done) {
+        if (done) {
+          playTone(320, 780, 0.15, 'sine', 0.15, 0);
+        } else {
+          playTone(260, 420, 0.08, 'triangle', 0.10, 0);
+        }
+      },
+      spinoutOverload: function() {
+        for (let i = 0; i < 5; i++) {
+          playTone(460 - i * 55, 290 - i * 35, 0.11, 'triangle', 0.11, i * 0.08);
+        }
+      },
+      sparkleClear: function() {
+        const chord = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+        for (let i = 0; i < chord.length; i++) {
+          playTone(chord[i], chord[i] * 1.02, 0.32, 'sine', 0.12, i * 0.065);
+        }
+      },
+      stackClink: function(stageUp) {
+        playTone(1380, 1420, 0.18, 'sine', 0.13, 0);
+        playTone(2080, 2040, 0.14, 'sine', 0.08, 0.02);
+        if (stageUp) {
+          const fan = [587.33, 739.99, 880.0, 1174.66];
+          for (let i = 0; i < fan.length; i++) {
+            playTone(fan[i], fan[i] * 1.03, 0.35, 'triangle', 0.12, 0.10 + i * 0.08);
+          }
+        }
+      }
+    };
+  })();
+
+  /* ============================================================================
+   * 5. プロシージャルPBRテクスチャ生成（文字・外部画像URLゼロ）
+   * ============================================================================ */
+  function makeWoodTexture() {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const g = c.getContext('2d');
+    g.fillStyle = '#e7c396';
+    g.fillRect(0, 0, 512, 512);
+    for (let y = 0; y < 512; y += 3) {
+      const wave = Math.sin(y * 0.045) * 12 + Math.cos(y * 0.11) * 5;
+      g.fillStyle = (y % 6 === 0) ? 'rgba(182, 132, 80, 0.20)' : 'rgba(255, 240, 215, 0.16)';
+      g.fillRect(0, y + wave * 0.15, 512, 2);
+    }
+    for (let p = 0; p < 512; p += 128) {
+      g.fillStyle = 'rgba(135, 92, 52, 0.22)';
+      g.fillRect(0, p, 512, 3);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(3, 2);
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  function makeTileTexture() {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const g = c.getContext('2d');
+    g.fillStyle = '#cbe7f0';
+    g.fillRect(0, 0, 512, 512);
+    const step = 64;
+    for (let ix = 0; ix < 8; ix++) {
+      for (let iy = 0; iy < 8; iy++) {
+        const x = ix * step;
+        const y = iy * step;
+        g.fillStyle = ((ix + iy) % 2 === 0) ? '#f2fbff' : '#dff5fc';
+        g.fillRect(x + 3, y + 3, step - 6, step - 6);
+        g.fillStyle = 'rgba(255,255,255,0.65)';
+        g.fillRect(x + 5, y + 5, step - 12, 5);
+      }
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(4, 2);
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  function makeSpongeBumpTexture() {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const g = c.getContext('2d');
+    g.fillStyle = '#cfcfcf';
+    g.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 480; i++) {
+      const x = (i * 73) % 256;
+      const y = (i * 139) % 256;
+      const r = 2 + (i % 5);
+      g.fillStyle = (i % 3 === 0) ? '#555555' : '#8a8a8a';
+      g.beginPath();
+      g.arc(x, y, r, 0, Math.PI * 2);
+      g.fill();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    return tex;
+  }
+
+  function makePlateTopTexture(bodyHex, rimHex, doubleLine) {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const g = c.getContext('2d');
+    g.fillStyle = bodyHex;
+    g.fillRect(0, 0, 512, 512);
+    const cx = 256, cy = 256;
+    g.strokeStyle = rimHex;
+    g.lineWidth = 18;
+    g.beginPath();
+    g.arc(cx, cy, 224, 0, Math.PI * 2);
+    g.stroke();
+
+    if (doubleLine) {
+      g.lineWidth = 7;
+      g.beginPath();
+      g.arc(cx, cy, 196, 0, Math.PI * 2);
+      g.stroke();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  /* ============================================================================
+   * 6. Three.js 真の3Dシーン構築（PBR・PMREM環境光・影・ACESトーンマッピング）
+   * ============================================================================ */
+  function startApp() {
+    if (typeof THREE === 'undefined') {
+      setTimeout(startApp, 60);
+      return;
+    }
+
+    // 起動時に完了条件4の3分岐アサーション検証を実行
+    verifyCompletionCriteria();
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.body.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xdcf3ff);
+    scene.fog = new THREE.Fog(0xdcf3ff, 13, 25);
+
+    // 透視投影カメラ（固定カメラ禁止：操作・オービット・洗浄ターゲットに応じて遠近が実際に変化）
+    const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 60);
+
+    // プロシージャルPMREM環境マップ生成（PBRの陶器ツヤ・金属シンク反射用）
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      pmrem.compileEquirectangularShader();
+      const envScene = new THREE.Scene();
+      envScene.background = new THREE.Color(0xeaf8ff);
+
+      const skyDome = new THREE.Mesh(
+        new THREE.SphereGeometry(12, 24, 16),
+        new THREE.MeshBasicMaterial({ color: 0xe2f4ff, side: THREE.BackSide })
+      );
+      envScene.add(skyDome);
+
+      const softBox1 = new THREE.Mesh(
+        new THREE.PlaneGeometry(10, 8),
+        new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide })
+      );
+      softBox1.position.set(-4, 7, 3);
+      softBox1.lookAt(0, 0, 0);
+      envScene.add(softBox1);
+
+      const softBox2 = new THREE.Mesh(
+        new THREE.PlaneGeometry(9, 6),
+        new THREE.MeshBasicMaterial({ color: 0xfff1d6, side: THREE.DoubleSide })
+      );
+      softBox2.position.set(5, 5, -4);
+      softBox2.lookAt(0, 0, 0);
+      envScene.add(softBox2);
+
+      const floorBounce = new THREE.Mesh(
+        new THREE.PlaneGeometry(18, 18),
+        new THREE.MeshBasicMaterial({ color: 0xd8b992, side: THREE.DoubleSide })
+      );
+      floorBounce.rotation.x = -Math.PI / 2;
+      floorBounce.position.y = -4;
+      envScene.add(floorBounce);
+
+      const envRT = pmrem.fromScene(envScene, 0.035);
+      scene.environment = envRT.texture;
+      pmrem.dispose();
+    } catch (err) {
+      // PMREM非対応環境でもマルチライトで描画継続
+    }
+
+    // ライティング（環境光 + シャドウ付きメイン太陽光 + 泡バウンスライト）
+    const hemiLight = new THREE.HemisphereLight(0xf0fbff, 0xf2d2a9, 0.68);
+    scene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight(0xfffcf2, 1.12);
+    sunLight.position.set(-4.2, 7.6, 4.5);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.width = 2048;
+    sunLight.shadow.mapSize.height = 2048;
+    sunLight.shadow.camera.near = 1.0;
+    sunLight.shadow.camera.far = 22.0;
+    const dCam = 6.2;
+    sunLight.shadow.camera.left = -dCam;
+    sunLight.shadow.camera.right = dCam;
+    sunLight.shadow.camera.top = dCam;
+    sunLight.shadow.camera.bottom = -dCam;
+    sunLight.shadow.bias = -0.0005;
+    scene.add(sunLight);
+
+    const fillLight = new THREE.DirectionalLight(0xcbeeff, 0.35);
+    fillLight.position.set(5.0, 4.0, -3.0);
+    scene.add(fillLight);
+
+    const foamGlowLight = new THREE.PointLight(0x7ee8ff, 0.25, 6.5);
+    foamGlowLight.position.set(0, -0.2, 0.6);
+    scene.add(foamGlowLight);
+
+    // 共通マテリアル群
+    const woodTex = makeWoodTexture();
+    const tileTex = makeTileTexture();
+    const spongeBumpTex = makeSpongeBumpTexture();
+
+    // Raycaster ヒットを全ブラウザで保証する完全透明プロキシマテリアル
+    const invisibleHitMat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false
+    });
+
+    const counterWoodMat = new THREE.MeshStandardMaterial({
+      map: woodTex,
+      roughness: 0.48,
+      metalness: 0.04
+    });
+
+    const stainlessMat = new THREE.MeshStandardMaterial({
+      color: 0xd8e2e9,
+      roughness: 0.24,
+      metalness: 0.86
+    });
+
+    const chromeMat = new THREE.MeshStandardMaterial({
+      color: 0xf4f9fc,
+      roughness: 0.08,
+      metalness: 0.95
+    });
+
+    const tileWallMat = new THREE.MeshStandardMaterial({
+      map: tileTex,
+      roughness: 0.22,
+      metalness: 0.05
+    });
+
+    const foamBubbleMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      roughness: 0.09,
+      metalness: 0.02,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+      transparent: true,
+      opacity: 0.92
+    });
+
+    const goldFoamMat = new THREE.MeshPhysicalMaterial({
+      color: 0xfff7cc,
+      emissive: 0xffd24c,
+      emissiveIntensity: 0.28,
+      roughness: 0.06,
+      metalness: 0.08,
+      clearcoat: 1.0,
+      transparent: true,
+      opacity: 0.94
+    });
+
+    /* ------------------------------------------------------------------------
+     * 6-1. 実在3Dメッシュによるキッチンシンク・カウンター・蛇口・ラック構築
+     * ------------------------------------------------------------------------ */
+    const environmentGroup = new THREE.Group();
+    scene.add(environmentGroup);
+
+    // シンク槽（掘り込み立体構造）
+    const sinkBottom = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.16, 3.8), stainlessMat);
+    sinkBottom.position.set(0, -0.92, 0);
+    sinkBottom.receiveShadow = true;
+    environmentGroup.add(sinkBottom);
+
+    const sinkWallNorth = new THREE.Mesh(new THREE.BoxGeometry(4.8, 1.05, 0.14), stainlessMat);
+    sinkWallNorth.position.set(0, -0.38, -1.88);
+    sinkWallNorth.receiveShadow = true;
+    environmentGroup.add(sinkWallNorth);
+
+    const sinkWallSouth = new THREE.Mesh(new THREE.BoxGeometry(4.8, 1.05, 0.14), stainlessMat);
+    sinkWallSouth.position.set(0, -0.38, 1.88);
+    sinkWallSouth.receiveShadow = true;
+    environmentGroup.add(sinkWallSouth);
+
+    const sinkWallWest = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.05, 3.8), stainlessMat);
+    sinkWallWest.position.set(-2.38, -0.38, 0);
+    sinkWallWest.receiveShadow = true;
+    environmentGroup.add(sinkWallWest);
+
+    const sinkWallEast = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.05, 3.8), stainlessMat);
+    sinkWallEast.position.set(2.38, -0.38, 0);
+    sinkWallEast.receiveShadow = true;
+    environmentGroup.add(sinkWallEast);
+
+    const rimBarGeoFB = new THREE.BoxGeometry(5.05, 0.06, 0.22);
+    const rimNorth = new THREE.Mesh(rimBarGeoFB, chromeMat);
+    rimNorth.position.set(0, 0.14, -1.94);
+    rimNorth.receiveShadow = true;
+    environmentGroup.add(rimNorth);
+
+    const rimSouth = new THREE.Mesh(rimBarGeoFB, chromeMat);
+    rimSouth.position.set(0, 0.14, 1.94);
+    rimSouth.receiveShadow = true;
+    environmentGroup.add(rimSouth);
+
+    const rimBarGeoLR = new THREE.BoxGeometry(0.22, 0.06, 4.08);
+    const rimWest = new THREE.Mesh(rimBarGeoLR, chromeMat);
+    rimWest.position.set(-2.44, 0.14, 0);
+    rimWest.receiveShadow = true;
+    environmentGroup.add(rimWest);
+
+    const rimEast = new THREE.Mesh(rimBarGeoLR, chromeMat);
+    rimEast.position.set(2.44, 0.14, 0);
+    rimEast.receiveShadow = true;
+    environmentGroup.add(rimEast);
+
+    // 木製キッチンカウンター天板（実在スラブ地面）
+    const counterLeft = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.1, 7.6), counterWoodMat);
+    counterLeft.position.set(-4.5, -0.43, -0.2);
+    counterLeft.receiveShadow = true;
+    environmentGroup.add(counterLeft);
+
+    const counterRight = new THREE.Mesh(new THREE.BoxGeometry(5.2, 1.1, 7.6), counterWoodMat);
+    counterRight.position.set(5.0, -0.43, -0.2);
+    counterRight.receiveShadow = true;
+    environmentGroup.add(counterRight);
+
+    const counterBack = new THREE.Mesh(new THREE.BoxGeometry(4.8, 1.1, 2.2), counterWoodMat);
+    counterBack.position.set(0, -0.43, -2.95);
+    counterBack.receiveShadow = true;
+    environmentGroup.add(counterBack);
+
+    const counterFront = new THREE.Mesh(new THREE.BoxGeometry(4.8, 1.1, 1.8), counterWoodMat);
+    counterFront.position.set(0, -0.43, 2.78);
+    counterFront.receiveShadow = true;
+    environmentGroup.add(counterFront);
+
+    // キッチン奥のタイル壁
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(16.0, 5.5, 0.3), tileWallMat);
+    backWall.position.set(0.4, 2.3, -3.5);
+    backWall.receiveShadow = true;
+    environmentGroup.add(backWall);
+
+    // 排水ストレーナーと中央回転スピンドル台座
+    const spindleBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.46, 0.58, 0.86, 28),
+      stainlessMat
+    );
+    spindleBase.position.set(0, -0.44, 0);
+    spindleBase.castShadow = true;
+    spindleBase.receiveShadow = true;
+    environmentGroup.add(spindleBase);
+
+    const spindleRubberPad = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.38, 0.40, 0.08, 28),
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.55, metalness: 0.1 })
+    );
+    spindleRubberPad.position.set(0, 0.02, 0);
+    spindleRubberPad.receiveShadow = true;
+    environmentGroup.add(spindleRubberPad);
+
+    const spindlePin = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.12, 20), chromeMat);
+    spindlePin.position.set(0, 0.08, 0);
+    environmentGroup.add(spindlePin);
+
+    // 脱線時に台座位置を示す光のターゲットリング
+    const spindleReturnRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.55, 0.035, 12, 36),
+      new THREE.MeshStandardMaterial({
+        color: 0x22d3ee,
+        emissive: 0x06b6d4,
+        emissiveIntensity: 0.8,
+        roughness: 0.2
+      })
+    );
+    spindleReturnRing.rotation.x = Math.PI / 2;
+    spindleReturnRing.position.set(0, 0.09, 0);
+    spindleReturnRing.visible = false;
+    environmentGroup.add(spindleReturnRing);
+
+    // グースネック蛇口
+    const faucetGroup = new THREE.Group();
+    faucetGroup.position.set(0, 0.16, -2.18);
+    environmentGroup.add(faucetGroup);
+
+    const faucetDeck = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.08, 0.28), chromeMat);
+    faucetDeck.castShadow = true;
+    faucetGroup.add(faucetDeck);
+
+    const neckCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.04, 0),
+      new THREE.Vector3(0, 0.95, 0),
+      new THREE.Vector3(0, 1.38, 0.35),
+      new THREE.Vector3(0, 1.25, 0.82),
+      new THREE.Vector3(0, 0.92, 0.92)
+    ]);
+    const faucetPipe = new THREE.Mesh(new THREE.TubeGeometry(neckCurve, 32, 0.065, 16, false), chromeMat);
+    faucetPipe.castShadow = true;
+    faucetGroup.add(faucetPipe);
+
+    const spoutTip = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.075, 0.1, 16), chromeMat);
+    spoutTip.position.set(0, 0.88, 0.92);
+    faucetGroup.add(spoutTip);
+
+    [-0.32, 0.32].forEach(function(hx, idx) {
+      const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 0.14, 16), chromeMat);
+      knob.position.set(hx, 0.1, 0);
+      knob.castShadow = true;
+      faucetGroup.add(knob);
+      const cap = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.045, 0.045, 0.02, 16),
+        new THREE.MeshStandardMaterial({ color: idx === 0 ? 0xfb7185 : 0x38bdf8, roughness: 0.3 })
+      );
+      cap.position.set(hx, 0.175, 0);
+      faucetGroup.add(cap);
+    });
+
+    // 3段階進行を文字なしで示す「3連ガラス泡ドームランプ」
+    const stageLamps = [];
+    for (let sIdx = 0; sIdx < 3; sIdx++) {
+      const lampGrp = new THREE.Group();
+      lampGrp.position.set(-1.65 + sIdx * 0.48, 0.20, -2.25);
+      environmentGroup.add(lampGrp);
+
+      const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.19, 0.10, 20), chromeMat);
+      pedestal.castShadow = true;
+      lampGrp.add(pedestal);
+
+      const coreMat = new THREE.MeshStandardMaterial({
+        color: 0x94a3b8,
+        emissive: 0x000000,
+        emissiveIntensity: 0.0,
+        roughness: 0.25,
+        metalness: 0.3
+      });
+      const starCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.10, 0), coreMat);
+      starCore.position.y = 0.17;
+      lampGrp.add(starCore);
+
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(0.15, 20, 16),
+        new THREE.MeshPhysicalMaterial({
+          color: 0xffffff,
+          roughness: 0.05,
+          clearcoat: 1.0,
+          transparent: true,
+          opacity: 0.36
+        })
+      );
+      dome.position.y = 0.16;
+      lampGrp.add(dome);
+
+      stageLamps.push({ group: lampGrp, starCore: starCore, coreMat: coreMat, lit: false });
+    }
+
+    /* ------------------------------------------------------------------------
+     * 6-2. 蓄積要素①：水切りラックと「ピカピカになって積まれる皿の山 (DishStack)」
+     * ------------------------------------------------------------------------ */
+    const dishRackGroup = new THREE.Group();
+    dishRackGroup.position.set(3.65, 0.14, -0.10);
+    environmentGroup.add(dishRackGroup);
+
+    const rackTray = new THREE.Mesh(
+      new THREE.BoxGeometry(2.35, 0.08, 2.35),
+      new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.3, metalness: 0.1 })
+    );
+    rackTray.receiveShadow = true;
+    rackTray.castShadow = true;
+    dishRackGroup.add(rackTray);
+
+    const postPositions = [
+      [-0.95, -0.95], [0.95, -0.95], [-0.95, 0.95], [0.95, 0.95]
+    ];
+    postPositions.forEach(function(pos) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.55, 12), chromeMat);
+      post.position.set(pos[0], 0.78, pos[1]);
+      post.castShadow = true;
+      dishRackGroup.add(post);
+    });
+    const topRailRing = new THREE.Mesh(new THREE.TorusGeometry(1.12, 0.025, 10, 36), chromeMat);
+    topRailRing.rotation.x = Math.PI / 2;
+    topRailRing.position.y = 0.95;
+    dishRackGroup.add(topRailRing);
+
+    const rackHitProxy = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.4, 2.4), invisibleHitMat);
+    rackHitProxy.position.y = 1.1;
+    dishRackGroup.add(rackHitProxy);
+
+    const stackedDishesContainer = new THREE.Group();
+    stackedDishesContainer.position.set(0, 0.08, 0);
+    dishRackGroup.add(stackedDishesContainer);
+
+    /* ------------------------------------------------------------------------
+     * 6-3. 蓄積要素②：シンク底に「流れて溜まる泡だまり (FoamBasin)」
+     * ------------------------------------------------------------------------ */
+    const foamBasinGroup = new THREE.Group();
+    scene.add(foamBasinGroup);
+
+    const foamSurfaceMat = new THREE.MeshPhysicalMaterial({
+      color: 0xf4fcff,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.08,
+      roughness: 0.15,
+      clearcoat: 0.85,
+      transparent: true,
+      opacity: 0.88
+    });
+    const foamSurfaceMesh = new THREE.Mesh(new THREE.BoxGeometry(4.56, 0.14, 3.56), foamSurfaceMat);
+    foamSurfaceMesh.position.set(0, GAME_SPEC.basinMinLevelY, 0);
+    foamSurfaceMesh.receiveShadow = true;
+    foamBasinGroup.add(foamSurfaceMesh);
+
+    const persistentFoamBubbles = [];
+    const sharedUnitSphereGeo = new THREE.SphereGeometry(1, 14, 12);
+
+    function addPersistentBasinBubble(worldX, worldZ, sizeScale, isGolden) {
+      let mesh;
+      if (persistentFoamBubbles.length < GAME_SPEC.maxBasinFoamBubbles) {
+        mesh = new THREE.Mesh(sharedUnitSphereGeo, isGolden ? goldFoamMat : foamBubbleMat);
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+        foamBasinGroup.add(mesh);
+        persistentFoamBubbles.push({
+          mesh: mesh,
+          localX: Math.max(-2.05, Math.min(2.05, worldX)),
+          localZ: Math.max(-1.55, Math.min(1.55, worldZ)),
+          baseScale: sizeScale,
+          phase: Math.random() * Math.PI * 2
+        });
+      } else {
+        const idx = Math.floor(Math.random() * persistentFoamBubbles.length);
+        const item = persistentFoamBubbles[idx];
+        item.localX = Math.max(-2.05, Math.min(2.05, worldX));
+        item.localZ = Math.max(-1.55, Math.min(1.55, worldZ));
+        item.baseScale = Math.min(0.26, item.baseScale * 0.5 + sizeScale * 0.7);
+        item.mesh.material = isGolden ? goldFoamMat : foamBubbleMat;
+      }
+    }
+
+    /* ------------------------------------------------------------------------
+     * 6-4. 陶器皿（LatheGeometry 回転体PBRメッシュ）と2種類の立体汚れ生成
+     * ------------------------------------------------------------------------ */
+    function buildCeramicPlateMesh(stageSpec, isCleanMirror) {
+      const R = stageSpec.plateRadius;
+      const d = stageSpec.rimDepth;
+      const pts = [
+        new THREE.Vector2(0.0, 0.03),
+        new THREE.Vector2(R * 0.52, 0.03),
+        new THREE.Vector2(R * 0.58, 0.0),
+        new THREE.Vector2(R * 0.63, 0.035),
+        new THREE.Vector2(R * 0.74, d * 0.55),
+        new THREE.Vector2(R * 0.96, d),
+        new THREE.Vector2(R * 1.0, d + 0.025),
+        new THREE.Vector2(R * 0.97, d + 0.055),
+        new THREE.Vector2(R * 0.72, 0.09),
+        new THREE.Vector2(0.0, 0.075)
+      ];
+      const latheGeo = new THREE.LatheGeometry(pts, 48);
+      const topTex = makePlateTopTexture(stageSpec.bodyColor, stageSpec.rimAccentColor, stageSpec.rimDoubleLine);
+
+      const ceramicMat = new THREE.MeshPhysicalMaterial({
+        color: 0xffffff,
+        roughness: isCleanMirror ? 0.03 : 0.16,
+        metalness: 0.02,
+        clearcoat: 1.0,
+        clearcoatRoughness: isCleanMirror ? 0.02 : 0.08
+      });
+
+      const plateGrp = new THREE.Group();
+      const bodyMesh = new THREE.Mesh(latheGeo, ceramicMat);
+      bodyMesh.castShadow = true;
+      bodyMesh.receiveShadow = true;
+      plateGrp.add(bodyMesh);
+
+      const decalDisc = new THREE.Mesh(
+        new THREE.CircleGeometry(R * 0.97, 48),
+        new THREE.MeshPhysicalMaterial({
+          map: topTex,
+          roughness: isCleanMirror ? 0.03 : 0.16,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.04,
+          polygonOffset: true,
+          polygonOffsetFactor: -1
+        })
+      );
+      decalDisc.rotation.x = -Math.PI / 2;
+      decalDisc.position.y = 0.082;
+      decalDisc.receiveShadow = true;
+      plateGrp.add(decalDisc);
+
+      plateGrp.userData.ceramicMat = ceramicMat;
+      plateGrp.userData.decalMat = decalDisc.material;
+      return plateGrp;
+    }
+
+    // ポップでコミカルな汚れマテリアル（グロなし：トマトソース・クリーム・ベリー・焦げチーズ塊）
+    const innerDirtMaterials = [
+      new THREE.MeshPhysicalMaterial({ color: 0xff5a36, roughness: 0.25, clearcoat: 0.7 }),
+      new THREE.MeshPhysicalMaterial({ color: 0xffca3a, roughness: 0.28, clearcoat: 0.6 }),
+      new THREE.MeshPhysicalMaterial({ color: 0xa855f7, roughness: 0.22, clearcoat: 0.8 })
+    ];
+    const rimCheeseBaseMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      roughness: 0.52,
+      metalness: 0.05
+    });
+    const rimCrustCrownMat = new THREE.MeshStandardMaterial({
+      color: 0x9a4a12,
+      roughness: 0.72,
+      metalness: 0.04
+    });
+
+    function getSurfaceHeightOnPlate(r, stageSpec) {
+      const R = stageSpec.plateRadius;
+      const ratio = r / R;
+      if (ratio < 0.70) return 0.086;
+      const t = Math.min(1, (ratio - 0.70) / 0.27);
+      return 0.086 + t * (stageSpec.rimDepth * 0.82);
+    }
+
+    function buildDirtMesh(dirtData, stageSpec) {
+      const grp = new THREE.Group();
+      if (dirtData.type === 'INNER') {
+        const mat = innerDirtMaterials[dirtData.colorIndex % innerDirtMaterials.length];
+        const mainBlob = new THREE.Mesh(new THREE.SphereGeometry(dirtData.radius, 14, 10), mat);
+        mainBlob.scale.set(1.25, 0.36, 1.05);
+        mainBlob.castShadow = true;
+        grp.add(mainBlob);
+
+        const subBlob = new THREE.Mesh(new THREE.SphereGeometry(dirtData.radius * 0.55, 10, 8), mat);
+        subBlob.position.set(dirtData.radius * 0.72, -0.01, dirtData.radius * 0.35);
+        subBlob.scale.set(1.1, 0.35, 1.1);
+        grp.add(subBlob);
+      } else {
+        const lump = new THREE.Mesh(new THREE.DodecahedronGeometry(dirtData.radius * 0.92, 0), rimCheeseBaseMat);
+        lump.scale.set(1.18, 0.72, 0.95);
+        lump.castShadow = true;
+        grp.add(lump);
+
+        const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(dirtData.radius * 0.62, 0), rimCrustCrownMat);
+        crown.position.set(0.02, dirtData.radius * 0.38, -0.01);
+        crown.scale.set(1.1, 0.55, 0.9);
+        crown.castShadow = true;
+        grp.add(crown);
+      }
+      const surfY = getSurfaceHeightOnPlate(dirtData.r, stageSpec);
+      grp.position.set(
+        Math.cos(dirtData.angle) * dirtData.r,
+        surfY,
+        Math.sin(dirtData.angle) * dirtData.r
+      );
+      grp.rotation.y = -dirtData.angle;
+      return grp;
+    }
+
+    /* ------------------------------------------------------------------------
+     * 6-5. スポンジ（2層PBR立体メッシュ）と保持ホルダーアーム
+     * ------------------------------------------------------------------------ */
+    const spongeRoot = new THREE.Group();
+    scene.add(spongeRoot);
+
+    const spongeBodyGroup = new THREE.Group();
+    spongeRoot.add(spongeBodyGroup);
+
+    const yellowFoamMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      bumpMap: spongeBumpTex,
+      bumpScale: 0.025,
+      roughness: 0.76,
+      metalness: 0.02
+    });
+    const greenScourMat = new THREE.MeshStandardMaterial({
+      color: 0x16a34a,
+      bumpMap: spongeBumpTex,
+      bumpScale: 0.035,
+      roughness: 0.88,
+      metalness: 0.02
+    });
+
+    const spongeYellowMesh = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.17, 0.32), yellowFoamMat);
+    spongeYellowMesh.position.y = 0.135;
+    spongeYellowMesh.castShadow = true;
+    spongeYellowMesh.receiveShadow = true;
+    spongeBodyGroup.add(spongeYellowMesh);
+
+    const spongeGreenMesh = new THREE.Mesh(new THREE.BoxGeometry(0.47, 0.055, 0.33), greenScourMat);
+    spongeGreenMesh.position.y = 0.03;
+    spongeGreenMesh.castShadow = true;
+    spongeBodyGroup.add(spongeGreenMesh);
+
+    const spongeSudsCrown = new THREE.Group();
+    spongeBodyGroup.add(spongeSudsCrown);
+    const crownBubbles = [];
+    for (let b = 0; b < 12; b++) {
+      const ang = (b / 12) * Math.PI * 2;
+      const bm = new THREE.Mesh(sharedUnitSphereGeo, foamBubbleMat);
+      const rad = 0.055 + (b % 3) * 0.018;
+      bm.scale.setScalar(rad);
+      bm.position.set(Math.cos(ang) * 0.17, 0.21 + (b % 2) * 0.03, Math.sin(ang) * 0.12);
+      spongeSudsCrown.add(bm);
+      crownBubbles.push({ mesh: bm, baseScale: rad, phase: b * 0.7 });
+    }
+
+    // タッチしやすい完全透明ヒット球（スポンジ選択優先判定用）
+    const spongeHitProxy = new THREE.Mesh(new THREE.SphereGeometry(0.44, 12, 10), invisibleHitMat);
+    spongeHitProxy.position.y = 0.12;
+    spongeRoot.add(spongeHitProxy);
+
+    // 定位置保持用の立体アーム
+    const holderMountPos = new THREE.Vector3(2.22, 0.38, -1.25);
+    const holderBaseMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.18, 0.22, 0.14, 20),
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.35 })
+    );
+    holderBaseMesh.position.copy(holderMountPos);
+    holderBaseMesh.castShadow = true;
+    environmentGroup.add(holderBaseMesh);
+
+    const armSegmentMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 1.0, 12), chromeMat);
+    armSegmentMesh.castShadow = true;
+    scene.add(armSegmentMesh);
+
+    /* ------------------------------------------------------------------------
+     * 6-6. 状態別構造変化メッシュ群（粘着糸 / ピカピカ光輪 / 過負荷回転星 / 風切り輪 / ガイド手）
+     * ------------------------------------------------------------------------ */
+    // ① STATE_DRY_STALL 専用表示要素：粘着ストレッチ糸群 + 赤リング
+    const dryStallVisualGroup = new THREE.Group();
+    dryStallVisualGroup.visible = false;
+    scene.add(dryStallVisualGroup);
+
+    const stickyStrandMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      roughness: 0.35,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.18
+    });
+    const stickyStrands = [];
+    for (let k = 0; k < 4; k++) {
+      const strand = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.028, 0.35, 8), stickyStrandMat);
+      dryStallVisualGroup.add(strand);
+      stickyStrands.push(strand);
+    }
+    const jamAlertRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.36, 0.035, 10, 28),
+      new THREE.MeshStandardMaterial({ color: 0xf43f5e, emissive: 0xe11d48, emissiveIntensity: 0.55 })
+    );
+    jamAlertRing.rotation.x = Math.PI / 2;
+    dryStallVisualGroup.add(jamAlertRing);
+
+    // ② STATE_SPARKLE_CLEAR 専用表示要素：立体スターリング＆ラック誘導アーチ
+    const sparkleClearGroup = new THREE.Group();
+    sparkleClearGroup.visible = false;
+    scene.add(sparkleClearGroup);
+
+    const starMat = new THREE.MeshStandardMaterial({
+      color: 0xffe066,
+      emissive: 0xfbbf24,
+      emissiveIntensity: 0.75,
+      roughness: 0.15,
+      metalness: 0.3
+    });
+    const clearStars = [];
+    for (let s = 0; s < 8; s++) {
+      const stMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), starMat);
+      sparkleClearGroup.add(stMesh);
+      clearStars.push(stMesh);
+    }
+    const archDots = [];
+    for (let a = 0; a < 9; a++) {
+      const dot = new THREE.Mesh(
+        new THREE.SphereGeometry(0.055, 10, 8),
+        new THREE.MeshStandardMaterial({ color: 0x7dd3fc, emissive: 0x38bdf8, emissiveIntensity: 0.7 })
+      );
+      sparkleClearGroup.add(dot);
+      archDots.push(dot);
+    }
+
+    // ③ STATE_SPINOUT_OVERLOAD 専用表示要素：脱線転覆皿の頭上で回るコミカルなディジー星リング
+    const overloadDizzyGroup = new THREE.Group();
+    overloadDizzyGroup.visible = false;
+    scene.add(overloadDizzyGroup);
+
+    const dizzyOrbitRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.55, 0.02, 8, 32),
+      new THREE.MeshStandardMaterial({ color: 0xfb923c, emissive: 0xf97316, emissiveIntensity: 0.6 })
+    );
+    dizzyOrbitRing.rotation.x = Math.PI / 2;
+    overloadDizzyGroup.add(dizzyOrbitRing);
+
+    const dizzyStars = [];
+    for (let dz = 0; dz < 5; dz++) {
+      const dStar = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.10, 0),
+        new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xfacc15, emissiveIntensity: 0.8 })
+      );
+      overloadDizzyGroup.add(dStar);
+      dizzyStars.push(dStar);
+    }
+
+    // ④ 回転速度とウォブル過負荷予兆を文字なしで伝える3D風切りリボン群
+    const spinWindGroup = new THREE.Group();
+    scene.add(spinWindGroup);
+    const windArcs = [];
+    for (let w = 0; w < 3; w++) {
+      const arcMat = new THREE.MeshBasicMaterial({
+        color: 0x7dd3fc,
+        transparent: true,
+        opacity: 0.0,
+        side: THREE.DoubleSide
+      });
+      const arcGeo = new THREE.TorusGeometry(1.3, 0.022, 8, 28, Math.PI * 0.42);
+      const arcMesh = new THREE.Mesh(arcGeo, arcMat);
+      arcMesh.rotation.x = Math.PI / 2;
+      arcMesh.rotation.z = (w / 3) * Math.PI * 2;
+      spinWindGroup.add(arcMesh);
+      windArcs.push({ mesh: arcMesh, mat: arcMat, baseAngle: (w / 3) * Math.PI * 2 });
+    }
+
+    // ⑤ 完全ノンバーバル導入＆状態別操作ガイド：白い手袋マスコットハンド
+    const handGuideGroup = new THREE.Group();
+    scene.add(handGuideGroup);
+    const gloveMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: 0xbae6fd,
+      emissiveIntensity: 0.28,
+      roughness: 0.3,
+      transparent: true,
+      opacity: 0.90
+    });
+    const palmMesh = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 12), gloveMat);
+    palmMesh.scale.set(1.0, 0.65, 1.1);
+    handGuideGroup.add(palmMesh);
+    const pointerFinger = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.05, 0.24, 12), gloveMat);
+    pointerFinger.rotation.x = Math.PI * 0.35;
+    pointerFinger.position.set(0, -0.06, 0.14);
+    handGuideGroup.add(pointerFinger);
+    const fingerTip = new THREE.Mesh(new THREE.SphereGeometry(0.044, 10, 8), gloveMat);
+    fingerTip.position.set(0, -0.115, 0.24);
+    handGuideGroup.add(fingerTip);
+
+    /* ============================================================================
+     * 7. ゲーム進行ステート・パーティクル・段階管理
+     * ============================================================================ */
+    let currentStageIndex = 0;
+    let platesCleanedInStage = 0;
+    let totalStackedDishes = 0;
+    let hasEverSpunPlate = false;
+    let hasEverDraggedSponge = false;
+    let rimHintIdleTimer = 0;
+    let clearWaitTimer = 0;
+
+    let activeStageSpec = GAME_SPEC.stages[0];
+    let logicState = createLogicalPlateState(activeStageSpec);
+
+    const activePlateAnchor = new THREE.Group();
+    scene.add(activePlateAnchor);
+
+    let currentPlateMesh = null;
+    let dirtMeshesMap = {};
+    let plateHitDisc = null;
+
+    const flyingFoamDrops = [];
+    const flyingDebrisChunks = [];
+    let flyingCleanPlateAnim = null;
+
+    function spawnNewDirtyPlate(stageSpec) {
+      while (activePlateAnchor.children.length > 0) {
+        activePlateAnchor.remove(activePlateAnchor.children[0]);
+      }
+      dirtMeshesMap = {};
+      activeStageSpec = stageSpec;
+      clearWaitTimer = 0;
+
+      const prevFoam = logicState ? logicState.foamBasinUnits : 0;
+      const prevBoost = logicState ? logicState.spongeBoostSec : 0;
+
+      logicState = createLogicalPlateState(stageSpec);
+      logicState.foamBasinUnits = prevFoam;
+      logicState.spongeBoostSec = prevBoost;
+      logicState.stackedDishCount = totalStackedDishes;
+
+      currentPlateMesh = buildCeramicPlateMesh(stageSpec, false);
+      activePlateAnchor.add(currentPlateMesh);
+
+      // 皿フリック・タップ操作用の完全透明ヒット円盤
+      plateHitDisc = new THREE.Mesh(
+        new THREE.CylinderGeometry(stageSpec.plateRadius * 1.12, stageSpec.plateRadius * 1.12, 0.28, 32),
+        invisibleHitMat
+      );
+      plateHitDisc.position.y = 0.13;
+      activePlateAnchor.add(plateHitDisc);
+
+      logicState.dirts.forEach(function(d) {
+        const dm = buildDirtMesh(d, stageSpec);
+        currentPlateMesh.add(dm);
+        dirtMeshesMap[d.id] = dm;
+      });
+
+      activePlateAnchor.position.set(-2.6, 0.65, 0);
+      activePlateAnchor.rotation.set(0, 0, 0.18);
+
+      windArcs.forEach(function(w) {
+        w.mesh.scale.setScalar(stageSpec.plateRadius / 1.18);
+      });
+    }
+
+    spawnNewDirtyPlate(GAME_SPEC.stages[0]);
+
+    function emitFlyingFoamStream(originX, originY, originZ, count, centrifugalAngle, speed, isGolden) {
+      for (let i = 0; i < count; i++) {
+        const mesh = new THREE.Mesh(sharedUnitSphereGeo, isGolden ? goldFoamMat : foamBubbleMat);
+        const radius = 0.055 + Math.random() * 0.085;
+        mesh.scale.setScalar(radius);
+        mesh.position.set(
+          originX + (Math.random() - 0.5) * 0.14,
+          originY + 0.06 + Math.random() * 0.08,
+          originZ + (Math.random() - 0.5) * 0.14
+        );
+        scene.add(mesh);
+
+        const spreadAngle = centrifugalAngle + (Math.random() - 0.5) * 0.85;
+        const outSpeed = 1.1 + Math.min(3.2, speed * 0.18) + Math.random() * 0.9;
+        flyingFoamDrops.push({
+          mesh: mesh,
+          vx: Math.cos(spreadAngle) * outSpeed,
+          vy: 1.15 + Math.random() * 1.35,
+          vz: Math.sin(spreadAngle) * outSpeed,
+          radius: radius,
+          isGolden: isGolden,
+          life: 0
+        });
+      }
+    }
+
+    function emitPoppedCrustChunk(originX, originY, originZ) {
+      const chunk = new THREE.Mesh(new THREE.DodecahedronGeometry(0.11, 0), rimCheeseBaseMat);
+      chunk.position.set(originX, originY + 0.12, originZ);
+      scene.add(chunk);
+      const ang = Math.atan2(originZ, originX) + (Math.random() - 0.5) * 0.5;
+      flyingDebrisChunks.push({
+        mesh: chunk,
+        vx: Math.cos(ang) * 2.6,
+        vy: 2.9,
+        vz: Math.sin(ang) * 2.6,
+        rotSpeed: 9.0,
+        life: 0
+      });
+    }
+
+    function launchCleanPlateToStack() {
+      if (logicState.statusId !== STATES.SPARKLE_CLEAR || flyingCleanPlateAnim) return;
+      SoundFX.stackClink(false);
+
+      const cleanVisualCopy = buildCeramicPlateMesh(activeStageSpec, true);
+      cleanVisualCopy.position.copy(activePlateAnchor.position);
+      scene.add(cleanVisualCopy);
+
+      const targetStackY = Math.min(GAME_SPEC.maxStackedPlates - 1, totalStackedDishes) * GAME_SPEC.stackPitchY;
+      const worldTarget = new THREE.Vector3(
+        dishRackGroup.position.x,
+        dishRackGroup.position.y + 0.10 + targetStackY,
+        dishRackGroup.position.z
+      );
+
+      activePlateAnchor.visible = false;
+
+      flyingCleanPlateAnim = {
+        mesh: cleanVisualCopy,
+        startPos: cleanVisualCopy.position.clone(),
+        endPos: worldTarget,
+        stageSpec: activeStageSpec,
+        t: 0,
+        duration: 0.68
+      };
+    }
+
+    function completePlateStackArrival(stageSpecUsed, meshToPlace) {
+      scene.remove(meshToPlace);
+
+      if (totalStackedDishes < GAME_SPEC.maxStackedPlates) {
+        const stackedPlate = buildCeramicPlateMesh(stageSpecUsed, true);
+        stackedPlate.position.set(
+          (Math.random() - 0.5) * 0.03,
+          totalStackedDishes * GAME_SPEC.stackPitchY,
+          (Math.random() - 0.5) * 0.03
+        );
+        stackedPlate.rotation.y = totalStackedDishes * 0.5;
+        stackedDishesContainer.add(stackedPlate);
+      }
+      totalStackedDishes++;
+      platesCleanedInStage++;
+
+      let stageAdvanced = false;
+      if (platesCleanedInStage >= GAME_SPEC.stages[currentStageIndex].platesPerStage) {
+        if (stageLamps[currentStageIndex] && !stageLamps[currentStageIndex].lit) {
+          stageLamps[currentStageIndex].lit = true;
+          stageLamps[currentStageIndex].coreMat.color.setHex(0xffe066);
+          stageLamps[currentStageIndex].coreMat.emissive.setHex(0xf59e0b);
+          stageLamps[currentStageIndex].coreMat.emissiveIntensity = 0.9;
+        }
+        stageAdvanced = true;
+        platesCleanedInStage = 0;
+
+        emitFlyingFoamStream(0, 1.0, -1.25, 22, Math.PI * 0.5, 6.0, true);
+
+        if (currentStageIndex < GAME_SPEC.stages.length - 1) {
+          currentStageIndex++;
+        }
+      }
+
+      SoundFX.stackClink(stageAdvanced);
+      activePlateAnchor.visible = true;
+      spawnNewDirtyPlate(GAME_SPEC.stages[currentStageIndex]);
+    }
+
+    /* ============================================================================
+     * 8. カメラ制御（透視投影・操作およびオービットによる実遠近変化・固定カメラ禁止）
+     * ============================================================================ */
+    const camState = {
+      userAzimuth: 0.06,
+      userElevation: 0.84,
+      currAzimuth: 0.06,
+      currElevation: 0.84,
+      currDist: 5.5,
+      lookAtPos: new THREE.Vector3(0.35, 0.05, 0.0),
+      targetLookAt: new THREE.Vector3(0.35, 0.05, 0.0)
+    };
+
+    function updatePerspectiveCamera(dt) {
+      const stageBaseDist = 5.25 + currentStageIndex * 0.55;
+      let desiredDist = stageBaseDist;
+      let desiredElevOffset = 0;
+      let desiredAzimOffset = 0;
+
+      if (flyingCleanPlateAnim) {
+        camState.targetLookAt.set(1.95, 0.38 + Math.min(12, totalStackedDishes) * 0.05, -0.05);
+        desiredDist = stageBaseDist + 0.65;
+        desiredAzimOffset = 0.22;
+        desiredElevOffset = -0.08;
+      } else if (logicState.statusId === STATES.SPINOUT_OVERLOAD) {
+        camState.targetLookAt.set(-0.65, -0.12, -0.22);
+        desiredDist = stageBaseDist - 0.35;
+        desiredElevOffset = -0.10;
+      } else if (logicState.statusId === STATES.DRY_STALL) {
+        const sx = Math.cos(logicState.spongeWorldAngle) * logicState.spongeLocalR;
+        const sz = Math.sin(logicState.spongeWorldAngle) * logicState.spongeLocalR;
+        camState.targetLookAt.set(sx * 0.5, 0.12, sz * 0.5);
+        desiredDist = stageBaseDist - 1.15;
+        desiredElevOffset = -0.16;
+      } else if (logicState.spongeMode === 'DRAGGING') {
+        const sx = Math.cos(logicState.spongeWorldAngle) * logicState.spongeLocalR;
+        const sz = Math.sin(logicState.spongeWorldAngle) * logicState.spongeLocalR;
+        camState.targetLookAt.set(sx * 0.42, 0.14, sz * 0.42);
+        desiredDist = stageBaseDist - 0.85;
+        desiredElevOffset = -0.14;
+      } else {
+        const spinFactor = Math.min(1, Math.abs(logicState.angularVelocity) / GAME_SPEC.maxSafeAngularSpeed);
+        camState.targetLookAt.set(0.32, 0.06, 0.0);
+        desiredDist = stageBaseDist - spinFactor * 0.38;
+      }
+
+      const lerpRate = Math.min(1, dt * 6.5);
+      camState.currAzimuth += ((camState.userAzimuth + desiredAzimOffset) - camState.currAzimuth) * lerpRate;
+      camState.currElevation += ((camState.userElevation + desiredElevOffset) - camState.currElevation) * lerpRate;
+      camState.currDist += (desiredDist - camState.currDist) * lerpRate;
+      camState.lookAtPos.lerp(camState.targetLookAt, lerpRate);
+
+      const horizR = Math.cos(camState.currElevation) * camState.currDist;
+      const camY = Math.sin(camState.currElevation) * camState.currDist;
+      const camX = camState.lookAtPos.x + Math.sin(camState.currAzimuth) * horizR;
+      const camZ = camState.lookAtPos.z + Math.cos(camState.currAzimuth) * horizR;
+
+      camera.position.set(camX, camY, camZ);
+      camera.lookAt(camState.lookAtPos);
+    }
+
+    /* ============================================================================
+     * 9. 操作入力系（タップとドラッグのみ：Pointer Events + 3D Raycaster）
+     * ============================================================================ */
+    const raycaster = new THREE.Raycaster();
+    const pointerNDC = new THREE.Vector2();
+    const scrubPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.16);
+    const planeIntersect = new THREE.Vector3();
+
+    const dragCtx = {
+      active: false,
+      pointerId: null,
+      mode: 'NONE',
+      startX: 0,
+      startY: 0,
+      lastX: 0,
+      lastY: 0,
+      movedDistPx: 0,
+      prevPlateAngle: 0,
+      prevMoveTime: 0,
+      recentAngularVelSamples: []
+    };
+
+    function updatePointerNDC(clientX, clientY) {
+      pointerNDC.x = (clientX / window.innerWidth) * 2 - 1;
+      pointerNDC.y = -(clientY / window.innerHeight) * 2 + 1;
+      raycaster.setFromCamera(pointerNDC, camera);
+    }
+
+    function getPlanePoint(clientX, clientY, targetY) {
+      updatePointerNDC(clientX, clientY);
+      scrubPlane.constant = -targetY;
+      const hit = raycaster.ray.intersectPlane(scrubPlane, planeIntersect);
+      return hit ? planeIntersect.clone() : null;
+    }
+
+    function onPointerDown(e) {
+      if (dragCtx.active) return;
+      SoundFX.unlock();
+
+      dragCtx.active = true;
+      dragCtx.pointerId = e.pointerId;
+      dragCtx.startX = e.clientX;
+      dragCtx.startY = e.clientY;
+      dragCtx.lastX = e.clientX;
+      dragCtx.lastY = e.clientY;
+      dragCtx.movedDistPx = 0;
+      dragCtx.prevMoveTime = performance.now();
+      dragCtx.recentAngularVelSamples = [];
+
+      updatePointerNDC(e.clientX, e.clientY);
+
+      // 排他的到達状態ごとの専用操作レイキャスト分岐
+      if (logicState.statusId === STATES.DRY_STALL) {
+        const hitSponge = raycaster.intersectObject(spongeHitProxy, false);
+        if (hitSponge.length > 0) {
+          dragCtx.mode = 'STUCK_SPONGE_TAP';
+          return;
+        }
+        dragCtx.mode = 'ORBIT';
+        return;
+      }
+
+      if (logicState.statusId === STATES.SPARKLE_CLEAR) {
+        const targets = plateHitDisc ? [plateHitDisc, rackHitProxy] : [rackHitProxy];
+        const hitCleanOrRack = raycaster.intersectObjects(targets, false);
+        if (hitCleanOrRack.length > 0) {
+          dragCtx.mode = 'CLEAR_PLATE_TAP';
+          return;
+        }
+        dragCtx.mode = 'ORBIT';
+        return;
+      }
+
+      if (logicState.statusId === STATES.SPINOUT_OVERLOAD) {
+        if (plateHitDisc) {
+          const hitDerailed = raycaster.intersectObject(plateHitDisc, false);
+          if (hitDerailed.length > 0) {
+            dragCtx.mode = 'DERAILED_DRAG';
+            return;
+          }
+        }
+        dragCtx.mode = 'ORBIT';
+        return;
+      }
+
+      // 通常洗浄中（READY / ACTIVE_SCRUB）：① スポンジ最優先判定
+      const spongeHits = raycaster.intersectObject(spongeHitProxy, false);
+      if (spongeHits.length > 0) {
+        dragCtx.mode = 'SPONGE';
+        logicState.spongeMode = 'DRAGGING';
+        hasEverDraggedSponge = true;
+        return;
+      }
+
+      // ② 皿へのヒット判定（はじいて回転）
+      if (plateHitDisc) {
+        const plateHits = raycaster.intersectObject(plateHitDisc, false);
+        if (plateHits.length > 0) {
+          dragCtx.mode = 'PLATE_FLICK';
+          const pt = getPlanePoint(e.clientX, e.clientY, 0.12);
+          dragCtx.prevPlateAngle = pt ? Math.atan2(pt.z, pt.x) : 0;
+          return;
+        }
+      }
+
+      // ③ 背景・カウンター周辺ドラッグ -> 3Dカメラオービット操作
+      dragCtx.mode = 'ORBIT';
+    }
+
+    function onPointerMove(e) {
+      if (!dragCtx.active || e.pointerId !== dragCtx.pointerId) return;
+
+      const dxPx = e.clientX - dragCtx.lastX;
+      const dyPx = e.clientY - dragCtx.lastY;
+      dragCtx.movedDistPx += Math.sqrt(dxPx * dxPx + dyPx * dyPx);
+      const now = performance.now();
+      const dtSec = Math.max(0.004, (now - dragCtx.prevMoveTime) * 0.001);
+
+      if (dragCtx.mode === 'SPONGE') {
+        const pt = getPlanePoint(e.clientX, e.clientY, 0.18);
+        if (pt) {
+          const r = Math.min(logicState.plateRadius * 1.12, Math.sqrt(pt.x * pt.x + pt.z * pt.z));
+          const ang = Math.atan2(pt.z, pt.x);
+          logicState.spongeLocalR = r;
+          logicState.spongeWorldAngle = ang;
+        }
+      } else if (dragCtx.mode === 'PLATE_FLICK') {
+        const pt = getPlanePoint(e.clientX, e.clientY, 0.12);
+        if (pt) {
+          const distFromCenter = Math.sqrt(pt.x * pt.x + pt.z * pt.z);
+          const currAngle = Math.atan2(pt.z, pt.x);
+          let deltaAngle = 0;
+
+          if (distFromCenter > 0.20) {
+            deltaAngle = -(currAngle - dragCtx.prevPlateAngle);
+            while (deltaAngle > Math.PI) deltaAngle -= Math.PI * 2;
+            while (deltaAngle < -Math.PI) deltaAngle += Math.PI * 2;
+          } else {
+            deltaAngle = (dxPx * 0.012);
+          }
+
+          dragCtx.prevPlateAngle = currAngle;
+          const instAngularVel = deltaAngle / dtSec;
+          dragCtx.recentAngularVelSamples.push(instAngularVel);
+          if (dragCtx.recentAngularVelSamples.length > 5) {
+            dragCtx.recentAngularVelSamples.shift();
+          }
+
+          // しっかりスワイプした際は連続トルクを与え、極小ドラッグはリリース時に一括判定する
+          if (dragCtx.movedDistPx > 22) {
+            const clampedStepImpulse = Math.max(-3.6, Math.min(3.6, instAngularVel * 0.11));
+            if (Math.abs(clampedStepImpulse) >= 0.35) {
+              hasEverSpunPlate = true;
+              const res = applyPlateFlickInput(logicState, clampedStepImpulse);
+              handleTransitionEvents(res.events);
+              if (logicState.statusId === STATES.SPINOUT_OVERLOAD) {
+                dragCtx.mode = 'NONE';
+              }
+            }
+          }
+        }
+      } else if (dragCtx.mode === 'DERAILED_DRAG') {
+        const pt = getPlanePoint(e.clientX, e.clientY, 0.05);
+        if (pt) {
+          activePlateAnchor.position.x = Math.max(-1.8, Math.min(1.5, pt.x));
+          activePlateAnchor.position.z = Math.max(-1.3, Math.min(1.3, pt.z));
+          activePlateAnchor.position.y = 0.18;
+          if (Math.sqrt(pt.x * pt.x + pt.z * pt.z) < 0.55) {
+            if (applyResetDerailedPlateAction(logicState)) {
+              SoundFX.unstuckPop(true);
+              dragCtx.mode = 'NONE';
+            }
+          }
+        }
+      } else if (dragCtx.mode === 'STUCK_SPONGE_TAP') {
+        if (dragCtx.startY - e.clientY > 60) {
+          dragCtx.startY = e.clientY;
+          const outcome = applyUnstuckTapAction(logicState);
+          SoundFX.unstuckPop(outcome === 'UNSTUCK_COMPLETE');
+        }
+      } else if (dragCtx.mode === 'ORBIT') {
+        camState.userAzimuth = Math.max(-0.92, Math.min(0.92, camState.userAzimuth - dxPx * 0.0055));
+        camState.userElevation = Math.max(0.42, Math.min(1.18, camState.userElevation + dyPx * 0.0045));
+      }
+
+      dragCtx.lastX = e.clientX;
+      dragCtx.lastY = e.clientY;
+      dragCtx.prevMoveTime = now;
+    }
+
+    function onPointerUp(e) {
+      if (!dragCtx.active || e.pointerId !== dragCtx.pointerId) return;
+      const isTap = dragCtx.movedDistPx < 16;
+
+      if (dragCtx.mode === 'SPONGE') {
+        logicState.spongeMode = 'FIXED';
+        if (isTap) {
+          emitFlyingFoamStream(
+            spongeRoot.position.x,
+            spongeRoot.position.y,
+            spongeRoot.position.z,
+            5,
+            Math.random() * Math.PI * 2,
+            3.0,
+            logicState.spongeBoostSec > 0
+          );
+          if (logicState.foamBasinUnits >= GAME_SPEC.foamBoostThreshold && logicState.spongeBoostSec <= 0) {
+            logicState.foamBasinUnits -= GAME_SPEC.foamBoostThreshold;
+            logicState.spongeBoostSec = GAME_SPEC.foamBoostDurationSec;
+            SoundFX.foamBoost();
+          } else {
+            SoundFX.bubblePop(2, false);
+          }
+        }
+      } else if (dragCtx.mode === 'PLATE_FLICK') {
+        if (dragCtx.recentAngularVelSamples.length > 0) {
+          let avgVel = 0;
+          for (let i = 0; i < dragCtx.recentAngularVelSamples.length; i++) {
+            avgVel += dragCtx.recentAngularVelSamples[i];
+          }
+          avgVel /= dragCtx.recentAngularVelSamples.length;
+          const releaseImpulse = Math.max(-14.5, Math.min(14.5, avgVel * 0.30));
+          if (Math.abs(releaseImpulse) > 0.04) {
+            hasEverSpunPlate = true;
+            const res = applyPlateFlickInput(logicState, releaseImpulse);
+            if (logicState.statusId === STATES.ACTIVE_SCRUB) {
+              SoundFX.flick(logicState.angularVelocity);
+            }
+            handleTransitionEvents(res.events);
+          }
+        } else if (isTap && logicState.statusId === STATES.READY) {
+          // 停止皿への微弱タップ（0.75 rad/s < 1.8）も直接条件分岐評価 -> STATE_DRY_STALL
+          hasEverSpunPlate = true;
+          const res = applyPlateFlickInput(logicState, 0.75);
+          handleTransitionEvents(res.events);
+        }
+      } else if (dragCtx.mode === 'STUCK_SPONGE_TAP') {
+        if (isTap) {
+          const outcome = applyUnstuckTapAction(logicState);
+          SoundFX.unstuckPop(outcome === 'UNSTUCK_COMPLETE');
+        }
+      } else if (dragCtx.mode === 'CLEAR_PLATE_TAP') {
+        launchCleanPlateToStack();
+      } else if (dragCtx.mode === 'DERAILED_DRAG') {
+        if (isTap) {
+          if (applyResetDerailedPlateAction(logicState)) {
+            SoundFX.unstuckPop(true);
+          }
+        }
+      }
+
+      dragCtx.active = false;
+      dragCtx.pointerId = null;
+      dragCtx.mode = 'NONE';
+    }
+
+    const canvasEl = renderer.domElement;
+    canvasEl.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+
+    /* ============================================================================
+     * 10. 状態イベントと3Dビジュアル・物理アニメーション同期ループ
+     * ============================================================================ */
+    function handleTransitionEvents(events) {
+      if (!events) return;
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i];
+        if (ev.type === 'SCRUB_HIT') {
+          SoundFX.scrubTick(ev.speed, ev.dirtType === 'RIM');
+          if (Math.random() < 0.36) {
+            const outAngle = Math.atan2(ev.z, ev.x) - Math.sign(logicState.angularVelocity || 1) * 0.65;
+            emitFlyingFoamStream(ev.x, 0.16, ev.z, 1, outAngle, ev.speed, ev.boosted);
+          }
+        } else if (ev.type === 'DIRT_CLEANED') {
+          const isRim = ev.dirtType === 'RIM';
+          SoundFX.bubblePop(ev.chainCount, isRim);
+          const bubbleBurstCount = Math.min(8, (isRim ? 4 : 2) + Math.floor(ev.chainCount * 0.5));
+          const outAngle = Math.atan2(ev.z, ev.x) - Math.sign(logicState.angularVelocity || 1) * 0.55;
+          emitFlyingFoamStream(
+            ev.x,
+            0.18,
+            ev.z,
+            bubbleBurstCount,
+            outAngle,
+            Math.abs(logicState.angularVelocity),
+            logicState.spongeBoostSec > 0
+          );
+          if (isRim) {
+            emitPoppedCrustChunk(ev.x, 0.22, ev.z);
+          }
+        } else if (ev.type === 'PROPAGATION_FOAM_BOOST_ACTIVATED') {
+          SoundFX.foamBoost();
+          emitFlyingFoamStream(spongeRoot.position.x, 0.2, spongeRoot.position.z, 10, 0, 4.0, true);
+        } else if (ev.type === 'TRANSITION_DRY_STALL') {
+          SoundFX.dryStall();
+        } else if (ev.type === 'TRANSITION_SPINOUT_OVERLOAD') {
+          SoundFX.spinoutOverload();
+          emitFlyingFoamStream(0, 0.25, 0, 14, Math.random() * Math.PI * 2, 10.0, false);
+        } else if (ev.type === 'TRANSITION_SPARKLE_CLEAR') {
+          SoundFX.sparkleClear();
+          clearWaitTimer = 0;
+          if (currentPlateMesh && currentPlateMesh.userData.ceramicMat) {
+            currentPlateMesh.userData.ceramicMat.roughness = 0.025;
+            currentPlateMesh.userData.ceramicMat.clearcoatRoughness = 0.015;
+            currentPlateMesh.userData.decalMat.roughness = 0.025;
+          }
+          emitFlyingFoamStream(0, 0.25, 0, 16, 0, 5.5, true);
+        }
+      }
+    }
+
+    let prevTime = performance.now();
+
+    function animate(now) {
+      requestAnimationFrame(animate);
+      const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) * 0.001));
+      prevTime = now;
+      const elapsed = now * 0.001;
+
+      // 1. コア状態遷移＆要素間伝播ステップ
+      const stepEvents = stepCoreSimulation(logicState, dt);
+      handleTransitionEvents(stepEvents);
+
+      // 2. 皿メッシュの位置・回転・歳差ウォブル・脱線転覆姿勢の更新
+      if (!flyingCleanPlateAnim) {
+        if (logicState.statusId === STATES.SPINOUT_OVERLOAD) {
+          if (dragCtx.mode !== 'DERAILED_DRAG') {
+            activePlateAnchor.position.lerp(new THREE.Vector3(-1.28, -0.34, -0.48), Math.min(1, dt * 7));
+          }
+          activePlateAnchor.rotation.z += (-0.46 - activePlateAnchor.rotation.z) * Math.min(1, dt * 7);
+          activePlateAnchor.rotation.x += (0.28 - activePlateAnchor.rotation.x) * Math.min(1, dt * 7);
+          spindleReturnRing.visible = true;
+          spindleReturnRing.scale.setScalar(1.0 + Math.sin(elapsed * 6.0) * 0.10);
+        } else if (logicState.statusId === STATES.SPARKLE_CLEAR) {
+          clearWaitTimer += dt;
+          spindleReturnRing.visible = false;
+          activePlateAnchor.position.lerp(
+            new THREE.Vector3(0, 0.14 + Math.sin(elapsed * 4.5) * 0.04, 0),
+            Math.min(1, dt * 7)
+          );
+          activePlateAnchor.rotation.x *= 0.88;
+          activePlateAnchor.rotation.z *= 0.88;
+          currentPlateMesh.rotation.y += dt * 1.4;
+        } else {
+          spindleReturnRing.visible = false;
+          activePlateAnchor.position.lerp(new THREE.Vector3(0, 0.05, 0), Math.min(1, dt * 9));
+          currentPlateMesh.rotation.y = logicState.rotationY;
+
+          const spd = Math.abs(logicState.angularVelocity);
+          if (spd > GAME_SPEC.wobbleWarnSpeed) {
+            const dangerRatio = (spd - GAME_SPEC.wobbleWarnSpeed) /
+              (GAME_SPEC.maxSafeAngularSpeed - GAME_SPEC.wobbleWarnSpeed);
+            const wobbleAmp = 0.04 + dangerRatio * 0.13;
+            activePlateAnchor.rotation.x = Math.cos(elapsed * 26) * wobbleAmp;
+            activePlateAnchor.rotation.z = Math.sin(elapsed * 26) * wobbleAmp;
+          } else {
+            activePlateAnchor.rotation.x *= 0.86;
+            activePlateAnchor.rotation.z *= 0.86;
+          }
+        }
+      }
+
+      // 3. 汚れメッシュの耐久値連動スケール更新
+      for (let i = 0; i < logicState.dirts.length; i++) {
+        const d = logicState.dirts[i];
+        const dm = dirtMeshesMap[d.id];
+        if (!dm) continue;
+        if (d.cleaned) {
+          dm.visible = false;
+        } else {
+          dm.visible = true;
+          const hpRatio = Math.max(0.25, d.hp / d.maxHp);
+          dm.scale.setScalar(0.38 + hpRatio * 0.62);
+        }
+      }
+
+      // 4. スポンジとホルダーアームの3D位置・変形・ブーストオーラ更新
+      if (logicState.spongeMode === 'RETRACTED' || logicState.spongeMode === 'DISABLED') {
+        spongeRoot.position.lerp(new THREE.Vector3(2.05, 0.68, -0.95), Math.min(1, dt * 7));
+        spongeBodyGroup.scale.lerp(new THREE.Vector3(1, 1, 1), Math.min(1, dt * 10));
+      } else {
+        const sx = Math.cos(logicState.spongeWorldAngle) * logicState.spongeLocalR;
+        const sz = Math.sin(logicState.spongeWorldAngle) * logicState.spongeLocalR;
+        const surfY = getSurfaceHeightOnPlate(
+          Math.min(logicState.plateRadius, logicState.spongeLocalR),
+          activeStageSpec
+        ) + 0.055;
+        spongeRoot.position.lerp(new THREE.Vector3(sx, surfY, sz), Math.min(1, dt * 18));
+        spongeRoot.rotation.y = -logicState.spongeWorldAngle + Math.PI * 0.5;
+
+        if (logicState.statusId === STATES.DRY_STALL) {
+          const shake = Math.sin(elapsed * 42) * 0.025;
+          spongeBodyGroup.position.set(shake, -0.02, 0);
+          spongeBodyGroup.scale.set(1.18, 0.68, 1.14);
+        } else {
+          const speedJitter = Math.min(1, Math.abs(logicState.angularVelocity) / 12) * 0.016;
+          spongeBodyGroup.position.set(
+            Math.sin(elapsed * 35) * speedJitter,
+            0,
+            Math.cos(elapsed * 31) * speedJitter
+          );
+          const pressSquash = (logicState.spongeMode === 'DRAGGING') ? 0.84 : 0.94;
+          spongeBodyGroup.scale.set(1.06, pressSquash, 1.05);
+        }
+      }
+
+      const armEnd = (logicState.spongeMode === 'DRAGGING')
+        ? new THREE.Vector3(1.85, 0.72, -0.85)
+        : spongeRoot.position.clone().add(new THREE.Vector3(0, 0.16, 0));
+      const armMid = holderMountPos.clone().add(armEnd).multiplyScalar(0.5);
+      const armVec = armEnd.clone().sub(holderMountPos);
+      const armLen = Math.max(0.1, armVec.length());
+      armSegmentMesh.position.copy(armMid);
+      armSegmentMesh.scale.set(1, armLen, 1);
+      armSegmentMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), armVec.normalize());
+
+      const boostActive = logicState.spongeBoostSec > 0;
+      for (let b = 0; b < crownBubbles.length; b++) {
+        const cb = crownBubbles[b];
+        cb.mesh.material = boostActive ? goldFoamMat : foamBubbleMat;
+        const pulse = 1.0 + Math.sin(elapsed * 8 + cb.phase) * 0.18;
+        const boostMult = boostActive ? 1.85 : (0.7 + Math.min(0.6, logicState.chainCount * 0.08));
+        cb.mesh.scale.setScalar(cb.baseScale * boostMult * pulse);
+      }
+
+      // 5. 3種類の排他的到達状態に対応する専用構造メッシュの更新
+      // (A) STATE_DRY_STALL
+      dryStallVisualGroup.visible = logicState.visualFlags.stickyStrandsVisible;
+      if (dryStallVisualGroup.visible) {
+        dryStallVisualGroup.position.copy(spongeRoot.position);
+        const pullRatio = logicState.unstuckProgress / GAME_SPEC.unstuckTapRequired;
+        jamAlertRing.position.y = 0.34 + pullRatio * 0.12;
+        jamAlertRing.scale.setScalar(1.0 - pullRatio * 0.2 + Math.sin(elapsed * 12) * 0.06);
+        for (let k = 0; k < stickyStrands.length; k++) {
+          const ang = (k / stickyStrands.length) * Math.PI * 2 + elapsed * 1.5;
+          const stMesh = stickyStrands[k];
+          stMesh.visible = (k >= logicState.unstuckProgress);
+          stMesh.position.set(Math.cos(ang) * 0.13, 0.04, Math.sin(ang) * 0.11);
+          stMesh.rotation.z = Math.cos(ang) * 0.35;
+        }
+      }
+
+      // (B) STATE_SPARKLE_CLEAR
+      sparkleClearGroup.visible = logicState.visualFlags.sparkleHaloVisible && !flyingCleanPlateAnim;
+      if (sparkleClearGroup.visible) {
+        const R = activeStageSpec.plateRadius;
+        for (let s = 0; s < clearStars.length; s++) {
+          const a = (s / clearStars.length) * Math.PI * 2 + elapsed * 2.1;
+          clearStars[s].position.set(
+            Math.cos(a) * (R * 0.92),
+            0.32 + Math.sin(elapsed * 5 + s) * 0.08,
+            Math.sin(a) * (R * 0.92)
+          );
+          clearStars[s].rotation.y = elapsed * 3;
+          clearStars[s].rotation.x = elapsed * 2;
+        }
+        const dstX = dishRackGroup.position.x;
+        const dstY = dishRackGroup.position.y + 0.2 +
+          Math.min(GAME_SPEC.maxStackedPlates, totalStackedDishes) * GAME_SPEC.stackPitchY;
+        const dstZ = dishRackGroup.position.z;
+        for (let a = 0; a < archDots.length; a++) {
+          const u = ((a / archDots.length) + elapsed * 0.55) % 1.0;
+          archDots[a].position.set(
+            u * dstX,
+            0.28 + u * (dstY - 0.28) + Math.sin(u * Math.PI) * 1.05,
+            u * dstZ
+          );
+          archDots[a].scale.setScalar(0.6 + Math.sin(u * Math.PI) * 0.7);
+        }
+      }
+
+      // (C) STATE_SPINOUT_OVERLOAD
+      overloadDizzyGroup.visible = logicState.visualFlags.dizzyStarsVisible;
+      if (overloadDizzyGroup.visible) {
+        overloadDizzyGroup.position.set(
+          activePlateAnchor.position.x,
+          activePlateAnchor.position.y + 0.62,
+          activePlateAnchor.position.z
+        );
+        overloadDizzyGroup.rotation.z = Math.sin(elapsed * 3) * 0.15;
+        for (let dz = 0; dz < dizzyStars.length; dz++) {
+          const da = (dz / dizzyStars.length) * Math.PI * 2 + elapsed * 4.5;
+          dizzyStars[dz].position.set(Math.cos(da) * 0.55, Math.sin(da * 2) * 0.05, Math.sin(da) * 0.55);
+          dizzyStars[dz].rotation.y = elapsed * 5;
+        }
+      }
+
+      // 6. 風切りリボン更新
+      const absSpd = Math.abs(logicState.angularVelocity);
+      const showWind = (
+        (logicState.statusId === STATES.ACTIVE_SCRUB || logicState.statusId === STATES.READY) &&
+        absSpd >= GAME_SPEC.minWashAngularSpeed
+      );
+      spinWindGroup.position.copy(activePlateAnchor.position);
+      spinWindGroup.position.y += 0.18;
+      for (let w = 0; w < windArcs.length; w++) {
+        const wa = windArcs[w];
+        if (!showWind) {
+          wa.mat.opacity = 0;
+        } else {
+          wa.mat.opacity = Math.min(0.78, (absSpd - 1.5) / 10);
+          wa.mesh.rotation.z = wa.baseAngle + logicState.rotationY * 1.15;
+          if (absSpd > GAME_SPEC.wobbleWarnSpeed) {
+            wa.mat.color.setHex(0xf97316);
+          } else if (logicState.spongeBoostSec > 0) {
+            wa.mat.color.setHex(0xfacc15);
+          } else {
+            wa.mat.color.setHex(0x7dd3fc);
+          }
+        }
+      }
+
+      // 7. シンク底へ流れ落ちて溜まる「泡だまり」更新
+      const foamRatio = Math.min(1, logicState.foamBasinUnits / (GAME_SPEC.foamBoostThreshold * 1.8));
+      const targetBasinY = GAME_SPEC.basinMinLevelY +
+        foamRatio * (GAME_SPEC.basinMaxLevelY - GAME_SPEC.basinMinLevelY);
+      foamSurfaceMesh.position.y += (targetBasinY - foamSurfaceMesh.position.y) * Math.min(1, dt * 4.5);
+
+      const readyForBoost = logicState.foamBasinUnits >= GAME_SPEC.foamBoostThreshold;
+      foamSurfaceMat.emissiveIntensity = readyForBoost ? (0.28 + Math.sin(elapsed * 6) * 0.12) : 0.07;
+      foamGlowLight.intensity = 0.22 + foamRatio * 0.65;
+
+      for (let p = 0; p < persistentFoamBubbles.length; p++) {
+        const pb = persistentFoamBubbles[p];
+        pb.mesh.position.set(
+          pb.localX,
+          foamSurfaceMesh.position.y + 0.07 + pb.baseScale * 0.35 + Math.sin(elapsed * 2.6 + pb.phase) * 0.015,
+          pb.localZ
+        );
+        const s = pb.baseScale * (1 + Math.sin(elapsed * 3.2 + pb.phase) * 0.08);
+        pb.mesh.scale.set(s * 1.12, s * 0.78, s * 1.12);
+      }
+
+      for (let f = flyingFoamDrops.length - 1; f >= 0; f--) {
+        const fd = flyingFoamDrops[f];
+        fd.life += dt;
+        fd.vy -= 7.8 * dt;
+        fd.mesh.position.x += fd.vx * dt;
+        fd.mesh.position.y += fd.vy * dt;
+        fd.mesh.position.z += fd.vz * dt;
+
+        if (fd.mesh.position.y <= foamSurfaceMesh.position.y + 0.08 || fd.life > 1.6) {
+          addPersistentBasinBubble(fd.mesh.position.x, fd.mesh.position.z, fd.radius * 1.25, fd.isGolden);
+          scene.remove(fd.mesh);
+          flyingFoamDrops.splice(f, 1);
+        }
+      }
+
+      for (let c = flyingDebrisChunks.length - 1; c >= 0; c--) {
+        const ch = flyingDebrisChunks[c];
+        ch.life += dt;
+        ch.vy -= 9.2 * dt;
+        ch.mesh.position.x += ch.vx * dt;
+        ch.mesh.position.y += ch.vy * dt;
+        ch.mesh.position.z += ch.vz * dt;
+        ch.mesh.rotation.x += ch.rotSpeed * dt;
+        ch.mesh.rotation.y += ch.rotSpeed * dt;
+        ch.mesh.scale.setScalar(Math.max(0.01, 1.0 - ch.life * 1.3));
+        if (ch.life >= 0.75) {
+          scene.remove(ch.mesh);
+          flyingDebrisChunks.splice(c, 1);
+        }
+      }
+
+      // 8. 完了皿の飛行積載アニメーション
+      if (flyingCleanPlateAnim) {
+        flyingCleanPlateAnim.t += dt / flyingCleanPlateAnim.duration;
+        const u = Math.min(1, flyingCleanPlateAnim.t);
+        const ease = 1 - Math.pow(1 - u, 3);
+        flyingCleanPlateAnim.mesh.position.lerpVectors(
+          flyingCleanPlateAnim.startPos,
+          flyingCleanPlateAnim.endPos,
+          ease
+        );
+        flyingCleanPlateAnim.mesh.position.y += Math.sin(u * Math.PI) * 1.35;
+        flyingCleanPlateAnim.mesh.rotation.y = u * Math.PI * 2;
+        flyingCleanPlateAnim.mesh.rotation.z = Math.sin(u * Math.PI) * -0.25;
+
+        if (u >= 1) {
+          const doneAnim = flyingCleanPlateAnim;
+          flyingCleanPlateAnim = null;
+          completePlateStackArrival(doneAnim.stageSpec, doneAnim.mesh);
+        }
+      }
+
+      // 9. ステージランプ回転
+      for (let li = 0; li < stageLamps.length; li++) {
+        if (stageLamps[li].lit) {
+          stageLamps[li].starCore.rotation.y = elapsed * 2.4;
+          stageLamps[li].starCore.position.y = 0.17 + Math.sin(elapsed * 4 + li) * 0.02;
+        }
+      }
+
+      // 10. 完全ノンバーバル3Dハンドガイド（各状態で次に実行可能な操作を絵と動きだけで伝達）
+      const onlyRimLeft = !logicState.dirts.some(function(d) { return !d.cleaned && d.type === 'INNER'; }) &&
+        logicState.dirts.some(function(d) { return !d.cleaned && d.type === 'RIM'; });
+      if (onlyRimLeft && !hasEverDraggedSponge && logicState.statusId === STATES.ACTIVE_SCRUB) {
+        rimHintIdleTimer += dt;
+      } else {
+        rimHintIdleTimer = 0;
+      }
+
+      if (logicState.statusId === STATES.DRY_STALL) {
+        // 貼り付いたスポンジをポン・ポン・ポンとタップ引き剥がすジェスチャー
+        handGuideGroup.visible = true;
+        const tapWave = Math.abs(Math.sin(elapsed * 7.5));
+        handGuideGroup.position.set(
+          spongeRoot.position.x,
+          spongeRoot.position.y + 0.36 + tapWave * 0.22,
+          spongeRoot.position.z - 0.18
+        );
+        handGuideGroup.rotation.set(0, 0, 0);
+      } else if (logicState.statusId === STATES.SPINOUT_OVERLOAD && dragCtx.mode !== 'DERAILED_DRAG') {
+        // 脱線転覆した皿から中央スピンドル台座へ戻すドラッグジェスチャー
+        handGuideGroup.visible = true;
+        const u = (elapsed * 0.85) % 1.0;
+        handGuideGroup.position.set(
+          activePlateAnchor.position.x * (1 - u),
+          0.32 + Math.sin(u * Math.PI) * 0.28,
+          activePlateAnchor.position.z * (1 - u)
+        );
+        handGuideGroup.rotation.set(0, 0.5, 0);
+      } else if (logicState.statusId === STATES.SPARKLE_CLEAR && clearWaitTimer > 1.6 && !flyingCleanPlateAnim) {
+        // ピカピカ皿をタップしてラックへ送るジェスチャー
+        handGuideGroup.visible = true;
+        const bounce = Math.abs(Math.sin(elapsed * 6.0));
+        handGuideGroup.position.set(0, 0.45 + bounce * 0.20, -0.15);
+        handGuideGroup.rotation.set(0, 0, 0);
+      } else if (!hasEverSpunPlate && logicState.statusId === STATES.READY) {
+        // 開始時：皿のフチをシュッとはじく円弧ジェスチャー
+        handGuideGroup.visible = true;
+        const sw = (elapsed * 1.25) % 1.0;
+        const a = 0.8 - sw * 1.45;
+        const r = activeStageSpec.plateRadius * 0.82;
+        handGuideGroup.position.set(Math.cos(a) * r, 0.36 + Math.sin(sw * Math.PI) * -0.08, Math.sin(a) * r);
+        handGuideGroup.rotation.set(0, -a, 0);
+      } else if (rimHintIdleTimer > 1.6) {
+        // フチの頑固汚れだけ残ったとき：定位置スポンジからフチへドラッグする動きを示唆
+        handGuideGroup.visible = true;
+        const sw = (elapsed * 0.95) % 1.0;
+        const r = activeStageSpec.plateRadius * (0.42 + sw * 0.44);
+        const a = -0.55;
+        handGuideGroup.position.set(Math.cos(a) * r, 0.42, Math.sin(a) * r);
+        handGuideGroup.rotation.set(0, 0.4, 0);
+      } else {
+        handGuideGroup.visible = false;
+      }
+
+      // 11. 透視投影カメラ更新とレンダリング
+      updatePerspectiveCamera(dt);
+      renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', function() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    requestAnimationFrame(animate);
+  }
+
+  startApp();
+})();
+
+/* ==============================================================================
+ * 【完了条件4：有効入力範囲内の3つの具体的入力値と到達状態・構造変化の対応明記】
+ * （window.__verifySpinDishCompletionCriteria() でも実行時に自動アサーション検証）
+ *
+ * 1. 具体的入力値①（最小域・回転不足入力）：
+ *    - 入力値: angularImpulse = 0.85 rad/s (または |angularVelocity| < 1.8 rad/s でスポンジを汚れへドラッグ接触)
+ *    - 発火条件式: (0.02 < Math.abs(st.angularVelocity) < 1.8 && st.wetLubricationSec <= 0.05 && hasRemainingInner)
+ *                  || (Math.abs(st.angularVelocity) < 1.8 && st.spongeMode === 'DRAGGING' && st.dryContactAccumSec >= 0.14)
+ *    - 到達状態ID: 'STATE_DRY_STALL' （目標不成立状態①：自動補正なし・回転不足による空振り＆スポンジ粘着ロック）
+ *    - 発生する構造変化:
+ *      ・表示要素の構成: 泡発生が停止し、スポンジと皿汚れをつなぐ4本の粘着ストレッチ糸3Dメッシュ群と赤リング(dryStallVisualGroup)が出現
+ *      ・物理的・論理的ステータス: isJammed = true, angularVelocity = 0, spongeMode = 'STUCK'
+ *      ・次に実行可能な操作: 通常の皿フリック・スポンジ移動がロックされ、貼り付いたスポンジを3回タップ（または上引き抜き）する救出操作(TAP_UNSTUCK_SPONGE)のみ実行可能
+ *
+ * 2. 具体的入力値②（範囲中央・適正高速回転＋受け洗い＆フチ狙い洗い）：
+ *    - 入力値: angularImpulse = 10.5 rad/s (1.8 <= |angularVelocity| <= 18.5 rad/s を維持) かつ
+ *              spongeDragRadius を定位置 (0.42 * R) からフチ (0.855 * R) へ移動
+ *    - 発火条件式: 1.8 <= Math.abs(st.angularVelocity) <= 18.5 の洗浄進行により remainingDirtCount === 0
+ *    - 到達状態ID: 'STATE_SPARKLE_CLEAR' （目標成立状態：全汚れ洗浄完了・ピカピカ鏡面達成）
+ *    - 発生する構造変化:
+ *      ・表示要素の構成: 全汚れ3Dメッシュが消滅し、皿PBRマテリアルが鏡面化(roughness: 0.025)、立体8連スター光輪と水切りラックへの誘導アーチ(sparkleClearGroup)が出現
+ *      ・物理的・論理的ステータス: isClean = true, spongeMode = 'RETRACTED'（スポンジ退避）
+ *      ・次に実行可能な操作: 汚れ洗い操作が終了し、皿（またはラック）をタップして水切りラックの「皿の山」へ飛ばして積み上げる操作(TAP_STACK_CLEAN_PLATE)のみ実行可能
+ *
+ * 3. 具体的入力値③（最大値・過負荷暴走フリック入力）：
+ *    - 入力値: angularImpulse = 21.5 rad/s (|angularVelocity| > 18.5 rad/s)
+ *    - 発火条件式: Math.abs(st.angularVelocity) > 18.5
+ *    - 到達状態ID: 'STATE_SPINOUT_OVERLOAD' （目標不成立状態②：自動補正なし・遠心力過負荷によるスピンアウト脱線転覆）
+ *    - 発生する構造変化:
+ *      ・表示要素の構成: 中央スピンドル台座が露出して帰還リングが点灯し、皿がシンク左奥(-1.28, -0.34, -0.48)へ斜め転覆、頭上に5連回転星ディジーリング(overloadDizzyGroup)が出現
+ *      ・物理的・論理的ステータス: onSpindle = false, isDerailed = true, spongeMode = 'DISABLED', chainCount = 0
+ *      ・次に実行可能な操作: 皿の回転・スポンジ洗浄が全無効化され、脱線皿を中央スピンドル台座へドラッグ（またはタップ）して再セットする操作(RESET_DERAILED_PLATE_TO_SPINDLE、飛沫汚れ3個再付着ペナルティ付き)のみ実行可能
+ * ============================================================================== */
+</script>
+</body>
+</html>
